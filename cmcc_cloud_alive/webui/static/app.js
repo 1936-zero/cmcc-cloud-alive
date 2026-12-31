@@ -37,6 +37,16 @@
     },
     /* HARD_GATE#871: 从日志/桌面列表缓存的云桌面状态文案 */
     desktopStatusByPid: Object.create(null),
+    logRefreshing: Object.create(null),
+    topRefreshing: false,
+    statusFilter: "all",
+    composerCollapsed: false,
+    composerUserToggled: false,
+    lastSyncAt: "",
+    _profilesReqSeq: 0,
+    _profilesAppliedSeq: 0,
+    _globalLogsReqSeq: 0,
+    _globalLogsAppliedSeq: 0,
   };
 
   function $(sel, root) {
@@ -725,6 +735,7 @@ function wireAccessGate() {
       DESKTOP_REQUIRED: "请先选择云桌面再启动",
       NETWORK: "网络异常，请稍后重试",
       TIMEOUT: "请求超时，请稍后重试",
+      INVALID_RESPONSE: "服务返回异常响应（非 JSON，可能正在维护）",
     };
     let base = "";
     if (code && map[code]) {
@@ -779,6 +790,7 @@ function wireAccessGate() {
       }, opts.timeoutMs);
     }
     let res;
+    let text = "";
     try {
       const fetchOpts = {
         method: opts.method || "GET",
@@ -787,6 +799,7 @@ function wireAccessGate() {
       };
       if (controller) fetchOpts.signal = controller.signal;
       res = await fetch(path, fetchOpts);
+      text = await res.text();
     } catch (e) {
       if (timedOut || (e && e.name === "AbortError")) {
         const err = new Error("请求超时，请稍后重试");
@@ -799,12 +812,13 @@ function wireAccessGate() {
     } finally {
       if (timer) clearTimeout(timer);
     }
-    const text = await res.text();
     let data = null;
+    let parseFailed = false;
     if (text) {
       try {
         data = JSON.parse(text);
       } catch (_) {
+        parseFailed = true;
         data = { raw: text };
       }
     }
@@ -818,6 +832,25 @@ function wireAccessGate() {
       );
       err.status = res.status;
       err.code = u.code || "";
+      err.nextStep = u.nextStep || "";
+      err.payload = data;
+      err.data = data;
+      err.message = humanError(err, err.message);
+      throw err;
+    }
+    if (parseFailed) {
+      const err = new Error("服务返回非 JSON 响应（可能正在维护或代理异常）");
+      err.status = res.status;
+      err.code = "INVALID_RESPONSE";
+      err.payload = data;
+      err.data = data;
+      throw err;
+    }
+    if (data && typeof data === "object" && data.ok === false) {
+      const u = unwrapApiError(data);
+      const err = new Error(humanError(data, "请求失败"));
+      err.status = res.status;
+      err.code = u.code || "API_ERROR";
       err.nextStep = u.nextStep || "";
       err.payload = data;
       err.data = data;
@@ -1106,12 +1139,41 @@ function wireAccessGate() {
       });
   }
 
+  function updateSyncStatus(ok, label) {
+    const el = $("#sync-status");
+    if (!el) return;
+    if (ok) {
+      const d = new Date();
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      const ss = String(d.getSeconds()).padStart(2, "0");
+      state.lastSyncAt = hh + ":" + mm + ":" + ss;
+      el.textContent = label || "已同步 " + state.lastSyncAt;
+      el.classList.remove("is-error");
+      el.classList.add("is-ok");
+    } else {
+      el.textContent = label || "同步失败";
+      el.classList.remove("is-ok");
+      el.classList.add("is-error");
+    }
+  }
+
   async function loadGlobalLogs(opts) {
     opts = opts || {};
+    const seq = ++state._globalLogsReqSeq;
     try {
       const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
       const res = await api("/api/global-logs?limit=500", apiOpts);
-      const lines = (res && res.lines) || [];
+      if (!res || !Array.isArray(res.lines)) {
+        const err = new Error("运行日志响应格式异常");
+        err.code = "INVALID_RESPONSE";
+        throw err;
+      }
+      if (seq < state._globalLogsAppliedSeq) {
+        return state.globalLog || [];
+      }
+      state._globalLogsAppliedSeq = seq;
+      const lines = res.lines;
       state.globalLog = lines.map(function (x) {
         return {
           at: x.at || "",
@@ -1131,12 +1193,19 @@ function wireAccessGate() {
   }
 
   async function clearGlobalLogs() {
-    state.globalLog = [];
-    renderGlobalLog();
+    const btn = $("#btn-clear-log");
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
     try {
-      await api("/api/global-logs", { method: "DELETE" });
+      await api("/api/global-logs", { method: "DELETE", timeoutMs: 15000 });
+      state.globalLog = [];
+      renderGlobalLog();
+      toast("运行日志已清空");
     } catch (e) {
-      /* keep local cleared; next load may restore if backend failed */
+      const msg = humanError(e, "清空运行日志失败");
+      toast(msg.indexOf("清空") === 0 ? msg : "清空运行日志失败：" + msg, true);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -1357,9 +1426,13 @@ function wireAccessGate() {
       idle: "空闲 " + counts.idle,
       error: "异常 " + counts.error,
     };
+    const activeFilter = state.statusFilter || "all";
     $$("[data-k]", root).forEach(function (el) {
       const k = el.getAttribute("data-k");
       if (map[k] != null) el.textContent = map[k];
+      const on = (k === "total" && activeFilter === "all") || k === activeFilter;
+      el.classList.toggle("is-active", on);
+      el.setAttribute("aria-pressed", on ? "true" : "false");
     });
   }
 
@@ -1827,8 +1900,8 @@ function wireAccessGate() {
       (open ? ' aria-expanded="true"' : ' aria-expanded="false"') +
       ">配置</button>" +
       '<button type="button" class="btn btn-ghost" data-act="refresh-logs" ' +
-      (busy ? "disabled" : "") +
-      ' title="清空本卡片日志显示（不影响保活任务）">刷新日志</button>' +
+      (busy || state.logRefreshing[pid] ? "disabled" : "") +
+      ' title="从服务端重新读取本卡片日志">刷新日志</button>' +
       '<button type="button" class="btn btn-ghost" data-act="clear-logs" ' +
       (busy ? "disabled" : "") +
       ">清空日志</button>" +
@@ -1837,7 +1910,9 @@ function wireAccessGate() {
       /* HARD_GATE#810: dblclick whole log panel (head+box) → full modal */
       '<div class="card-surface-dual card-surface-log-only">' +
       '<div class="log-panel surface-log card-log-expanded" title="双击日志查看完整记录">' +
-      '<div class="log-panel-head"><span>日志（常显最近 6 条；双击看全部）</span></div>' +
+      '<div class="log-panel-head"><span>日志（常显最近 6 条；双击看全部）</span><button type="button" class="btn-log-expand" data-act="open-log" data-pid="' +
+      esc(pid) +
+      '" title="查看完整日志">查看全部</button></div>' +
       '<div class="log-box log-viewport" data-log="' +
       esc(pid) +
       '" title="双击查看完整日志">' +
@@ -1885,11 +1960,14 @@ function wireAccessGate() {
       esc(d.username || "") +
       '" /></label>' +
       '<label class="field"><span>密码</span>' +
-      '<input type="text" autocomplete="new-password" data-pid="' +
+      '<div class="field-row">' +
+      '<input type="password" autocomplete="new-password" data-pid="' +
       esc(pid) +
       '" data-key="password" placeholder="' +
       (p.hasPassword ? "已保存，不改请留空" : "请输入密码") +
-      '" value="" /></label>' +
+      '" value="" />' +
+      '<button type="button" class="btn btn-ghost btn-sm pwd-toggle" data-act="toggle-password" aria-pressed="false" title="显示或隐藏密码">显示</button>' +
+      "</div></label>" +
       /* HARD_GATE#layout_fix LOGIN_WITH_SAVE: 登录迁到底部与保存并列；保留轻提示 */
       '<p class="field-hint login-hint-inline span-2">登录后加载云桌面列表，不会启动保活（底部「登录」）</p>' +
       '<div class="field span-2 desktop-field config-desktop-field">' +      "<span>云桌面</span>" +
@@ -2002,7 +2080,7 @@ function wireAccessGate() {
     body.innerHTML = configFormHtml(p);
     modal.classList.remove("hidden");
     modal.setAttribute("aria-hidden", "false");
-    renderCards();
+    renderCards({ skipLogFetch: true });
     setTimeout(function () {
       const first = body.querySelector('input:not([type="radio"]), select, input[type="radio"]');
       if (first) {
@@ -2064,34 +2142,79 @@ function wireAccessGate() {
     }
     const body = $("#config-modal-body");
     if (body) body.innerHTML = "";
-    renderCards();
+    renderCards({ skipLogFetch: true });
   }
 
-  function renderCards() {
+  function syncComposerCollapse() {
+    const sec = $("#composer");
+    const toggleBtn = $("#btn-toggle-composer");
+    const headBtn = $("#composer-collapse-btn");
+    if (!sec) return;
+    const hasProfiles = (state.profiles || []).length > 0;
+    if (!state.composerUserToggled) {
+      state.composerCollapsed = hasProfiles;
+    }
+    sec.classList.toggle("is-collapsed", !!state.composerCollapsed);
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", state.composerCollapsed ? "false" : "true");
+      toggleBtn.textContent = state.composerCollapsed ? "+ 新建账号" : "收起新建";
+    }
+    if (headBtn) {
+      headBtn.setAttribute("aria-expanded", state.composerCollapsed ? "false" : "true");
+      headBtn.textContent = state.composerCollapsed ? "展开" : "收起";
+    }
+  }
+
+  function renderCards(opts) {
+    opts = opts || {};
     const root = $("#timeline");
     const empty = $("#empty-state");
     if (!root) return;
     renderStats();
+    syncComposerCollapse();
     /* HARD_GATE#851: belt-and-suspenders draft hide */
-    const visible = (state.profiles || []).filter(function (p) {
+    const allVisible = (state.profiles || []).filter(function (p) {
       return p && !p.draft && p.draft !== true && p.draft !== 1 && p.draft !== "1";
     });
+    if (!allVisible.length) {
+      root.innerHTML = "";
+      if (empty) {
+        empty.hidden = false;
+        const pEl = empty.querySelector("p");
+        if (pEl) pEl.textContent = "还没有账号。在「新建账号」填好信息，点「保存并保活」。";
+      }
+      return;
+    }
+    const flt = state.statusFilter || "all";
+    const visible = flt === "all"
+      ? allVisible
+      : allVisible.filter(function (p) {
+          const st = statusOf(p);
+          if (flt === "idle") return st !== "running" && st !== "error";
+          return st === flt;
+        });
     if (!visible.length) {
       root.innerHTML = "";
-      if (empty) empty.hidden = false;
+      if (empty) {
+        empty.hidden = false;
+        const pEl = empty.querySelector("p");
+        if (pEl) pEl.textContent = "当前筛选下暂无账号，点击顶部「账号」可查看全部。";
+      }
       return;
     }
     if (empty) empty.hidden = true;
     root.innerHTML = visible.map(cardHtml).join("");
     // HARD_GATE#838: after rebuild, pin each card log to latest 6
-    state.profiles.forEach(function (p) {
+    visible.forEach(function (p) {
       if (!p || !p.id) return;
       const panel =
         $('.log-viewport[data-log="' + p.id + '"]') ||
         $('.log-box[data-log="' + p.id + '"]');
       if (panel) panel.scrollTop = panel.scrollHeight;
       if (!state.logs[p.id] || !state.logs[p.id].length) {
-        loadLogs(p.id).catch(function (err) { logCatch("promise", err); });
+        if (!opts.skipLogFetch) {
+          loadLogs(p.id).catch(function (err) { logCatch("promise", err); });
+        }
       } else {
         applyLogsToDom(p.id, true);
       }
@@ -2175,13 +2298,17 @@ function setComposerMsg(text, kind) {
     try {
       const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
       const data = await api("/api/jobs", apiOpts);
-      const jobs = (data && data.jobs) || data || [];
-      const list = Array.isArray(jobs) ? jobs : [];
+      const jobs = Array.isArray(data) ? data : (data && data.jobs);
+      if (!Array.isArray(jobs)) {
+        const err = new Error("任务列表响应格式异常");
+        err.code = "INVALID_RESPONSE";
+        throw err;
+      }
       // HARD_GATE#R3: wipe then single-writer rebuild
       state.jobsById = Object.create(null);
       state.jobsByProfile = Object.create(null);
-      for (let i = 0; i < list.length; i++) {
-        upsertJob(list[i] || {}, { replace: true, force: true });
+      for (let i = 0; i < jobs.length; i++) {
+        upsertJob(jobs[i] || {}, { replace: true, force: true });
       }
       return true;
     } catch (e) {
@@ -2193,23 +2320,38 @@ function setComposerMsg(text, kind) {
 
   async function loadProfiles(forceExpandNone, opts) {
     opts = opts || {};
+    const seq = ++state._profilesReqSeq;
     try {
       if (!opts.skipJobs) {
-        await loadJobs(opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined);
+        await loadJobs(opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs, rethrow: !!opts.rethrow } : undefined);
       }
       const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
       const data = await api("/api/profiles", apiOpts);
+      if (!data || !Array.isArray(data.profiles)) {
+        const err = new Error("账号列表响应格式异常");
+        err.code = "INVALID_RESPONSE";
+        throw err;
+      }
+      if (seq < state._profilesAppliedSeq) {
+        return true;
+      }
+      state._profilesAppliedSeq = seq;
       /* HARD_GATE#851: never show draft profiles on timeline */
-      state.profiles = ((data && data.profiles) || []).filter(function (p) {
+      state.profiles = data.profiles.filter(function (p) {
         return p && !p.draft && p.draft !== true && p.draft !== 1 && p.draft !== "1";
       });
       for (let i = 0; i < state.profiles.length; i++) {
-        ensureDraft(state.profiles[i].id, state.profiles[i]);
+        const p = state.profiles[i];
+        const d = ensureDraft(p.id, p);
+        if (state.configPid !== p.id && p.displayName) {
+          d.displayName = p.displayName;
+        }
       }
       if (forceExpandNone) {
         /* config modal pid kept independently */
       }
-      renderCards();
+      renderCards({ skipLogFetch: !!opts.skipLogFetch });
+      updateSyncStatus(true);
       return true;
     } catch (e) {
       if (!opts.silentError) {
@@ -2221,30 +2363,42 @@ function setComposerMsg(text, kind) {
     }
   }
 
-  async function loadLogs(pid, toastOk) {
+  async function loadLogs(pid, toastOk, opts) {
+    opts = opts || {};
     // HARD_GATE#855/#854 LOG_POLL_6S: pull + fingerprint paint; empty API must not erase fresher local SSE buffer
     try {
+      const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
       const data = await api(
-        "/api/profiles/" + encodeURIComponent(pid) + "/logs"
+        "/api/profiles/" + encodeURIComponent(pid) + "/logs",
+        apiOpts
       );
-      const lines = (data && data.lines) || [];
+      if (!data || !Array.isArray(data.lines)) {
+        const err = new Error("日志响应格式异常");
+        err.code = "INVALID_RESPONSE";
+        throw err;
+      }
+      const lines = data.lines;
       const prev = state.logs[pid] || [];
       const prevFp = logsFingerprint(prev);
+      const forcePaint = !!(toastOk || opts.forcePaint);
       // If backend returns empty but local still has lines and this is not a forced refresh
       // after clear, keep local until next non-empty pull (SSE may be ahead of poll race).
-      // Forced toastOk / explicit clear path already zeroed state.logs.
-      if (lines.length === 0 && prev.length > 0 && !toastOk) {
-        // keep prev; still ensure DOM painted
+      if (lines.length === 0 && prev.length > 0 && !forcePaint) {
         applyLogsToDom(pid, false);
-        return;
+        return true;
       }
       state.logs[pid] = lines;
-    try { patchCardDeskStatus(pid); } catch (_e) { logCatch("catch", _e); }
+      try { patchCardDeskStatus(pid); } catch (_e) { logCatch("catch", _e); }
       const nextFp = logsFingerprint(lines);
-      if (toastOk || prevFp !== nextFp) applyLogsToDom(pid, !!toastOk);
+      if (forcePaint || prevFp !== nextFp) applyLogsToDom(pid, forcePaint);
       if (toastOk) toast("日志已刷新");
+      return true;
     } catch (e) {
-      pushGlobal("[" + pid + "] 日志读取失败: " + humanError(e), "error");
+      if (!opts.silentError) {
+        pushGlobal("[" + pid + "] 日志读取失败: " + humanError(e), "error");
+      }
+      if (opts.rethrow) throw e;
+      return false;
     }
   }
 
@@ -2257,7 +2411,12 @@ function setComposerMsg(text, kind) {
       const q = ids.map(function (x) { return encodeURIComponent(x); }).join(",");
       const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
       const data = await api("/api/logs/batch?profileIds=" + q + "&limit=200", apiOpts);
-      const bag = (data && data.logs) || {};
+      if (!data || typeof data.logs !== "object" || data.logs === null || Array.isArray(data.logs)) {
+        const err = new Error("批量日志响应格式异常");
+        err.code = "INVALID_RESPONSE";
+        throw err;
+      }
+      const bag = data.logs;
       ids.forEach(function (pid) {
         const lines = Array.isArray(bag[pid]) ? bag[pid] : [];
         const prev = state.logs[pid] || [];
@@ -2443,13 +2602,13 @@ function setComposerMsg(text, kind) {
   }
 
   async function onSave(pid) {
-    // HARD_GATE#save-login: always pull open form fields first — otherwise
-    // password/username typed in modal never land in draft (input event may
-    // miss when user clicks 保存 immediately after typing).
+    // HARD_GATE#save-login: pull open modal fields first so edits immediately
+    // before clicking 保存配置 are always captured into draft.
     const form =
+      (state.configPid === pid && $("#config-modal-body")) ||
       $("#config-form") ||
-      document.querySelector('[data-id="' + pid + '"]') ||
-      document.querySelector('.config-modal [data-pid="' + pid + '"]');
+      document.querySelector('.config-modal [data-pid="' + pid + '"]') ||
+      document.querySelector('[data-id="' + pid + '"]');
     if (form) {
       const inputs = form.querySelectorAll("[data-key]");
       for (let i = 0; i < inputs.length; i++) {
@@ -2457,18 +2616,43 @@ function setComposerMsg(text, kind) {
       }
     }
     const d = ensureDraft(pid);
+    const p = state.profiles.find(function (x) {
+      return x.id === pid;
+    });
+    const nextDisplayName = String(d.displayName || "").trim();
+    const prevDisplayName = String((p && p.displayName) || "").trim();
+    const nextClient = String(d.clientProfile || (p && p.clientProfile) || "linux").trim().toLowerCase();
+    const prevClient = String((p && p.clientProfile) || "linux").trim().toLowerCase();
+    const nextProto = String(d.protocol || "").trim().toUpperCase();
+    const prevProto = String((p && p.protocol) || "").trim().toUpperCase();
+
     state.busy[pid] = true;
-    renderCards();
+    renderCards({ skipLogFetch: true });
     try {
-      // gate6: only POST /login when password present (username-only must not force re-auth)
-      // HARD_GATE#ye4: must pass mode/isSubAccount — sub accounts reject main passwordLogin (4119)
-      // HARD_GATE#save-login: /login is the ONLY endpoint that persists password
-      // into profile state (profiles_patch rejects password). Always login when
-      // password present so 保存 = 写 state + 上游鉴权.
-      if (d.password) {
-        const p = state.profiles.find(function (x) {
-          return x.id === pid;
+      // Persist UI metadata (displayName / clientProfile / protocol) via PATCH
+      // without triggering cloud /login when password is empty.
+      const patchBody = {};
+      if (nextDisplayName && nextDisplayName !== prevDisplayName) {
+        patchBody.displayName = nextDisplayName;
+      }
+      if (nextClient && nextClient !== prevClient) {
+        patchBody.clientProfile = nextClient;
+      }
+      if (nextProto && (nextProto === "ZTE" || nextProto === "SCG") && nextProto !== prevProto) {
+        patchBody.protocol = nextProto;
+      }
+      if (Object.keys(patchBody).length > 0) {
+        const patched = await api("/api/profiles/" + encodeURIComponent(pid), {
+          method: "PATCH",
+          body: patchBody,
+          timeoutMs: 15000,
         });
+        if (patched && patched.profile && patched.profile.displayName) {
+          d.displayName = patched.profile.displayName;
+        }
+      }
+      // gate6: only POST /login when password present (username-only must not force re-auth)
+      if (d.password) {
         const loginMode = resolveLoginMode(d, p);
         await api("/api/profiles/" + encodeURIComponent(pid) + "/login", {
           method: "POST",
@@ -2479,9 +2663,16 @@ function setComposerMsg(text, kind) {
             isSubAccount: loginMode === "sub",
             clientProfile: d.clientProfile || undefined,
           },
+          timeoutMs: 30000,
         });
       }
-      if (d.userServiceId) {
+      const deskChanged =
+        d.userServiceId &&
+        (d.userServiceId !== String((p && p.userServiceId) || "") ||
+          String(d.desktopLabel || "") !== String((p && p.desktopLabel) || "") ||
+          String(d.spuCode || "") !== String((p && p.spuCode) || "") ||
+          !!patchBody.protocol);
+      if (deskChanged) {
         await api(
           "/api/profiles/" + encodeURIComponent(pid) + "/select-desktop",
           {
@@ -2493,24 +2684,25 @@ function setComposerMsg(text, kind) {
               protocolHint: (d.protocol || "").toUpperCase() || undefined,
               spuCode: d.spuCode || undefined,
             },
+            timeoutMs: 15000,
           }
         );
       }
       d.password = "";
       state.cardMsg[pid] = "";
+      closeConfigModal();
+      await loadProfiles(false, { skipLogFetch: true, rethrow: true, silentError: true, timeoutMs: 15000 });
       toast("配置已保存");
       pushGlobal("[" + pid + "] 配置已保存");
-      closeConfigModal();
-      await loadProfiles();
     } catch (e) {
       const msg = humanError(e, "保存失败");
       state.cardMsg[pid] = msg;
       toast(msg, true);
       pushGlobal("[" + pid + "] 保存失败: " + msg, "error");
-      renderCards();
+      renderCards({ skipLogFetch: true });
     } finally {
       state.busy[pid] = false;
-      renderCards();
+      renderCards({ skipLogFetch: true });
     }
   }
 
@@ -2658,22 +2850,38 @@ function setComposerMsg(text, kind) {
     }
   }
 
-  function onRefreshLogs(pid) {
-    // Card button: clear local log display only; does NOT stop job / logout.
+  async function onRefreshLogs(pid, btn) {
+    // Card button: fetch fresh logs from backend for this profile; never wipe on failure.
     if (!pid) return;
-    state.logs = state.logs || {};
-    state.logs[pid] = [];
-    state._logClearedAt = state._logClearedAt || {};
-    state._logClearedAt[pid] = Date.now();
-    try { applyLogsToDom(pid, true); } catch (_e) { logCatch("catch", _e); }
-    if (state.logModalPid === pid) {
-      const full =
-        document.querySelector("#log-full-body") ||
-        document.querySelector("#log-modal-body");
-      if (full) full.textContent = "";
+    if (state.logRefreshing[pid]) return;
+    state.logRefreshing[pid] = true;
+    const origText = btn ? btn.textContent || "刷新日志" : "刷新日志";
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("is-loading");
+      btn.setAttribute("aria-busy", "true");
+      btn.textContent = "刷新中…";
     }
-    toast("已刷新日志");
-    pushGlobal("[" + pid + "] 已刷新日志显示");
+    try {
+      await loadLogs(pid, false, {
+        rethrow: true,
+        silentError: true,
+        timeoutMs: 15000,
+        forcePaint: true,
+      });
+      toast("日志已刷新");
+    } catch (e) {
+      const msg = humanError(e, "刷新日志失败");
+      toast(msg.indexOf("刷新日志失败") === 0 ? msg : "刷新日志失败：" + msg, true);
+    } finally {
+      delete state.logRefreshing[pid];
+      if (btn && btn.isConnected) {
+        btn.disabled = false;
+        btn.classList.remove("is-loading");
+        btn.removeAttribute("aria-busy");
+        btn.textContent = origText;
+      }
+    }
   }
 
   async function onClearThread(pid) {
@@ -3546,17 +3754,21 @@ function setComposerMsg(text, kind) {
       else if (act === "delete") onDelete(pid);
       else if (act === "desktops") onDesktops(pid);
       else if (act === "login") onConfigLogin(pid);
-      else if (act === "desktop-logout") onClearThread(pid);
-      else if (act === "refresh-logs" || act === "clear-thread") onRefreshLogs(pid);
+      else if (act === "desktop-logout" || act === "clear-thread") onClearThread(pid);
+      else if (act === "refresh-logs") onRefreshLogs(pid, actEl);
+      else if (act === "open-log") {
+        openLogModal(pid);
+        loadLogs(pid).catch(function (err) { logCatch("promise", err); });
+      }
       else if (act === "clear-logs") {
         // HARD_GATE#853: real backend clear (not FE-only fake clear)
         if (!pid) return;
         const btn = ev.target.closest("[data-act]");
         if (btn) btn.disabled = true;
-        api("/api/profiles/" + encodeURIComponent(pid) + "/logs", { method: "DELETE" })
+        api("/api/profiles/" + encodeURIComponent(pid) + "/logs", { method: "DELETE", timeoutMs: 15000 })
           .then(function (data) {
             state.logs[pid] = [];
-    try { patchCardDeskStatus(pid); } catch (_e) { logCatch("catch", _e); }
+            try { patchCardDeskStatus(pid); } catch (_e) { logCatch("catch", _e); }
             state._logClearedAt = state._logClearedAt || {};
             state._logClearedAt[pid] = Date.now();
             applyLogsToDom(pid, true);
@@ -3572,7 +3784,7 @@ function setComposerMsg(text, kind) {
             pushGlobal("[" + pid + "] 卡片日志已清空（后端缓冲 " + n + "）");
           })
           .catch(function (err) {
-            toast((err && err.message) || "清空日志失败", "error");
+            toast((err && err.message) || "清空日志失败", true);
             pushGlobal("[" + pid + "] 清空日志失败: " + ((err && err.message) || err), "error");
           })
           .finally(function () {
@@ -3632,6 +3844,18 @@ function setComposerMsg(text, kind) {
         const actEl = ev.target.closest("[data-act]");
         if (!actEl) return;
         const act = actEl.getAttribute("data-act");
+        if (act === "toggle-password") {
+          ev.preventDefault();
+          const row = actEl.closest(".field-row");
+          const inp = row && row.querySelector('input[data-key="password"]');
+          if (inp) {
+            const show = inp.type === "password";
+            inp.type = show ? "text" : "password";
+            actEl.textContent = show ? "隐藏" : "显示";
+            actEl.setAttribute("aria-pressed", show ? "true" : "false");
+          }
+          return;
+        }
         // login button inside the modal carries data-id (not data-pid); fall
         // back to it and to the open modal's configPid.
         const pid = actEl.getAttribute("data-pid") || actEl.getAttribute("data-id") || state.configPid || "";
@@ -3874,10 +4098,19 @@ function setComposerMsg(text, kind) {
   function startPolling() {
     // HARD_GATE#831: profile/status poll 4s; card logs poll 6s (HARD_GATE#852)
     setInterval(async function () {
+      if (state.topRefreshing) return;
+      const seq = ++state._profilesReqSeq;
       try {
-        await loadJobs();
-        const data = await api("/api/profiles");
-        const next = ((data && data.profiles) || []).filter(function (p) {
+        await loadJobs({ timeoutMs: 12000 });
+        const data = await api("/api/profiles", { timeoutMs: 12000 });
+        if (!data || !Array.isArray(data.profiles)) {
+          return;
+        }
+        if (state.topRefreshing || seq < state._profilesAppliedSeq || seq < state._profilesReqSeq) {
+          return;
+        }
+        state._profilesAppliedSeq = seq;
+        const next = data.profiles.filter(function (p) {
           return p && !p.draft && p.draft !== true && p.draft !== 1 && p.draft !== "1";
         });
         const prevMap = Object.create(null);
@@ -3893,9 +4126,6 @@ function setComposerMsg(text, kind) {
               needFull = true;
               break;
             }
-            if (prevMap[id] !== statusOf(next[i])) {
-              // status change handled below via patch; still need profile data swap
-            }
           }
         }
         const idSetPrev = state.profiles
@@ -3910,6 +4140,7 @@ function setComposerMsg(text, kind) {
           .join("\0");
         if (idSetPrev !== idSetNext) needFull = true;
         state.profiles = next;
+        updateSyncStatus(true);
         const active = document.activeElement;
         const keepPid =
           active && active.getAttribute ? active.getAttribute("data-pid") : null;
@@ -3969,24 +4200,24 @@ function setComposerMsg(text, kind) {
       } catch (_) { logCatch("catch", _); }
     }, 4000);
 
-        setInterval(async function () {
+    setInterval(async function () {
+      if (state.topRefreshing) return;
       try {
         // HARD_GATE#855 / #852 / R2: 6s log poll — single batch + applyLogsToDom (fingerprint), never full-render
         const list = state.profiles || [];
         const ids = list.map(function (p) { return p.id; }).filter(Boolean);
-        if (ids.length) await loadLogsBatch(ids, false);
+        if (ids.length) await loadLogsBatch(ids, false, { timeoutMs: 12000 });
       } catch (_) { logCatch("catch", _); }
     }, 6000); /* HARD_GATE#856/#855/#852: card log poll 6s */
   }
 
   function wireChrome() {
-    let topRefreshing = false;
     $("#btn-refresh") &&
       $("#btn-refresh").addEventListener("click", async function () {
         // HARD_GATE#843: top refresh reloads profiles + jobs + all card logs (minute paint path)
         const btn = $("#btn-refresh");
-        if (topRefreshing || (btn && btn.disabled)) return;
-        topRefreshing = true;
+        if (state.topRefreshing || (btn && btn.disabled)) return;
+        state.topRefreshing = true;
         const origText = btn ? btn.textContent || "刷新" : "刷新";
         if (btn) {
           btn.disabled = true;
@@ -3997,21 +4228,23 @@ function setComposerMsg(text, kind) {
         try {
           const reqOpts = { rethrow: true, silentError: true, timeoutMs: 15000 };
           await loadJobs(reqOpts);
-          await loadProfiles(false, Object.assign({ skipJobs: true }, reqOpts));
+          await loadProfiles(false, Object.assign({ skipJobs: true, skipLogFetch: true }, reqOpts));
           const ids = state.profiles.map(function (p) { return p.id; });
-          // HARD_GATE#R2: batch card logs (one request)
+          // HARD_GATE#R2: batch card logs (one request, no extra per-card GET)
           if (ids.length) {
             await loadLogsBatch(ids, false, reqOpts);
           }
           await loadGlobalLogs(reqOpts);
+          updateSyncStatus(true);
           toast("已刷新账号与日志");
           pushGlobal("整页刷新完成 · " + ids.length + " 个账号");
         } catch (e) {
           const msg = humanError(e, "刷新失败");
+          updateSyncStatus(false, "刷新失败");
           toast(msg.indexOf("刷新失败") === 0 ? msg : "刷新失败：" + msg, true);
           pushGlobal("整页刷新失败: " + msg, "error");
         } finally {
-          topRefreshing = false;
+          state.topRefreshing = false;
           if (btn) {
             btn.disabled = false;
             btn.classList.remove("is-loading");
@@ -4020,6 +4253,55 @@ function setComposerMsg(text, kind) {
           }
         }
       });
+
+    // UX: toggle collapsible composer from topbar or composer head
+    function toggleComposer() {
+      state.composerUserToggled = true;
+      state.composerCollapsed = !state.composerCollapsed;
+      syncComposerCollapse();
+      if (!state.composerCollapsed) {
+        const sec = $("#composer");
+        if (sec && sec.scrollIntoView) {
+          try { sec.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (_) {}
+        }
+      }
+    }
+    $("#btn-toggle-composer") &&
+      $("#btn-toggle-composer").addEventListener("click", toggleComposer);
+    $("#composer-collapse-btn") &&
+      $("#composer-collapse-btn").addEventListener("click", toggleComposer);
+
+    // UX: clickable stat pills filter cards by status
+    const statsRoot = $("#top-stats");
+    if (statsRoot) {
+      statsRoot.addEventListener("click", function (ev) {
+        const pill = ev.target && ev.target.closest ? ev.target.closest("[data-k]") : null;
+        if (!pill) return;
+        const k = pill.getAttribute("data-k") || "total";
+        const nextFilter = k === "total" ? "all" : (state.statusFilter === k ? "all" : k);
+        state.statusFilter = nextFilter;
+        renderCards({ skipLogFetch: true });
+      });
+    }
+
+    // UX: explicit expand button for global run log (mobile-friendly alternative to dblclick)
+    $("#btn-expand-global-log") &&
+      $("#btn-expand-global-log").addEventListener("click", function () {
+        openLogModal("__global__");
+      });
+
+    // P1: composer password show/hide toggle
+    const cPwdShow = $("#c-password-show");
+    const cPwdInput = $("#c-password");
+    if (cPwdShow && cPwdInput) {
+      cPwdShow.addEventListener("click", function () {
+        const show = cPwdInput.type === "password";
+        cPwdInput.type = show ? "text" : "password";
+        cPwdShow.textContent = show ? "隐藏" : "显示";
+        cPwdShow.setAttribute("aria-pressed", show ? "true" : "false");
+      });
+    }
+
     $("#btn-token") &&
       $("#btn-token").addEventListener("click", function () {
         openTokenDialog();
@@ -4032,6 +4314,11 @@ function setComposerMsg(text, kind) {
     $("#c-clear") &&
       $("#c-clear").addEventListener("click", function () {
         clearComposer();
+        if (cPwdInput) cPwdInput.type = "password";
+        if (cPwdShow) {
+          cPwdShow.textContent = "显示";
+          cPwdShow.setAttribute("aria-pressed", "false");
+        }
       });
     ensureComposerLoginBtn();
     $("#c-login") &&

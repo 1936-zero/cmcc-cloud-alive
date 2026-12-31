@@ -38,13 +38,13 @@
   }
 
   async function onSave(pid) {
-    // HARD_GATE#save-login: always pull open form fields first — otherwise
-    // password/username typed in modal never land in draft (input event may
-    // miss when user clicks 保存 immediately after typing).
+    // HARD_GATE#save-login: pull open modal fields first so edits immediately
+    // before clicking 保存配置 are always captured into draft.
     const form =
+      (state.configPid === pid && $("#config-modal-body")) ||
       $("#config-form") ||
-      document.querySelector('[data-id="' + pid + '"]') ||
-      document.querySelector('.config-modal [data-pid="' + pid + '"]');
+      document.querySelector('.config-modal [data-pid="' + pid + '"]') ||
+      document.querySelector('[data-id="' + pid + '"]');
     if (form) {
       const inputs = form.querySelectorAll("[data-key]");
       for (let i = 0; i < inputs.length; i++) {
@@ -52,18 +52,43 @@
       }
     }
     const d = ensureDraft(pid);
+    const p = state.profiles.find(function (x) {
+      return x.id === pid;
+    });
+    const nextDisplayName = String(d.displayName || "").trim();
+    const prevDisplayName = String((p && p.displayName) || "").trim();
+    const nextClient = String(d.clientProfile || (p && p.clientProfile) || "linux").trim().toLowerCase();
+    const prevClient = String((p && p.clientProfile) || "linux").trim().toLowerCase();
+    const nextProto = String(d.protocol || "").trim().toUpperCase();
+    const prevProto = String((p && p.protocol) || "").trim().toUpperCase();
+
     state.busy[pid] = true;
-    renderCards();
+    renderCards({ skipLogFetch: true });
     try {
-      // gate6: only POST /login when password present (username-only must not force re-auth)
-      // HARD_GATE#ye4: must pass mode/isSubAccount — sub accounts reject main passwordLogin (4119)
-      // HARD_GATE#save-login: /login is the ONLY endpoint that persists password
-      // into profile state (profiles_patch rejects password). Always login when
-      // password present so 保存 = 写 state + 上游鉴权.
-      if (d.password) {
-        const p = state.profiles.find(function (x) {
-          return x.id === pid;
+      // Persist UI metadata (displayName / clientProfile / protocol) via PATCH
+      // without triggering cloud /login when password is empty.
+      const patchBody = {};
+      if (nextDisplayName && nextDisplayName !== prevDisplayName) {
+        patchBody.displayName = nextDisplayName;
+      }
+      if (nextClient && nextClient !== prevClient) {
+        patchBody.clientProfile = nextClient;
+      }
+      if (nextProto && (nextProto === "ZTE" || nextProto === "SCG") && nextProto !== prevProto) {
+        patchBody.protocol = nextProto;
+      }
+      if (Object.keys(patchBody).length > 0) {
+        const patched = await api("/api/profiles/" + encodeURIComponent(pid), {
+          method: "PATCH",
+          body: patchBody,
+          timeoutMs: 15000,
         });
+        if (patched && patched.profile && patched.profile.displayName) {
+          d.displayName = patched.profile.displayName;
+        }
+      }
+      // gate6: only POST /login when password present (username-only must not force re-auth)
+      if (d.password) {
         const loginMode = resolveLoginMode(d, p);
         await api("/api/profiles/" + encodeURIComponent(pid) + "/login", {
           method: "POST",
@@ -74,9 +99,16 @@
             isSubAccount: loginMode === "sub",
             clientProfile: d.clientProfile || undefined,
           },
+          timeoutMs: 30000,
         });
       }
-      if (d.userServiceId) {
+      const deskChanged =
+        d.userServiceId &&
+        (d.userServiceId !== String((p && p.userServiceId) || "") ||
+          String(d.desktopLabel || "") !== String((p && p.desktopLabel) || "") ||
+          String(d.spuCode || "") !== String((p && p.spuCode) || "") ||
+          !!patchBody.protocol);
+      if (deskChanged) {
         await api(
           "/api/profiles/" + encodeURIComponent(pid) + "/select-desktop",
           {
@@ -88,24 +120,25 @@
               protocolHint: (d.protocol || "").toUpperCase() || undefined,
               spuCode: d.spuCode || undefined,
             },
+            timeoutMs: 15000,
           }
         );
       }
       d.password = "";
       state.cardMsg[pid] = "";
+      closeConfigModal();
+      await loadProfiles(false, { skipLogFetch: true, rethrow: true, silentError: true, timeoutMs: 15000 });
       toast("配置已保存");
       pushGlobal("[" + pid + "] 配置已保存");
-      closeConfigModal();
-      await loadProfiles();
     } catch (e) {
       const msg = humanError(e, "保存失败");
       state.cardMsg[pid] = msg;
       toast(msg, true);
       pushGlobal("[" + pid + "] 保存失败: " + msg, "error");
-      renderCards();
+      renderCards({ skipLogFetch: true });
     } finally {
       state.busy[pid] = false;
-      renderCards();
+      renderCards({ skipLogFetch: true });
     }
   }
 
@@ -253,22 +286,38 @@
     }
   }
 
-  function onRefreshLogs(pid) {
-    // Card button: clear local log display only; does NOT stop job / logout.
+  async function onRefreshLogs(pid, btn) {
+    // Card button: fetch fresh logs from backend for this profile; never wipe on failure.
     if (!pid) return;
-    state.logs = state.logs || {};
-    state.logs[pid] = [];
-    state._logClearedAt = state._logClearedAt || {};
-    state._logClearedAt[pid] = Date.now();
-    try { applyLogsToDom(pid, true); } catch (_e) { logCatch("catch", _e); }
-    if (state.logModalPid === pid) {
-      const full =
-        document.querySelector("#log-full-body") ||
-        document.querySelector("#log-modal-body");
-      if (full) full.textContent = "";
+    if (state.logRefreshing[pid]) return;
+    state.logRefreshing[pid] = true;
+    const origText = btn ? btn.textContent || "刷新日志" : "刷新日志";
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("is-loading");
+      btn.setAttribute("aria-busy", "true");
+      btn.textContent = "刷新中…";
     }
-    toast("已刷新日志");
-    pushGlobal("[" + pid + "] 已刷新日志显示");
+    try {
+      await loadLogs(pid, false, {
+        rethrow: true,
+        silentError: true,
+        timeoutMs: 15000,
+        forcePaint: true,
+      });
+      toast("日志已刷新");
+    } catch (e) {
+      const msg = humanError(e, "刷新日志失败");
+      toast(msg.indexOf("刷新日志失败") === 0 ? msg : "刷新日志失败：" + msg, true);
+    } finally {
+      delete state.logRefreshing[pid];
+      if (btn && btn.isConnected) {
+        btn.disabled = false;
+        btn.classList.remove("is-loading");
+        btn.removeAttribute("aria-busy");
+        btn.textContent = origText;
+      }
+    }
   }
 
   async function onClearThread(pid) {
@@ -1141,17 +1190,21 @@
       else if (act === "delete") onDelete(pid);
       else if (act === "desktops") onDesktops(pid);
       else if (act === "login") onConfigLogin(pid);
-      else if (act === "desktop-logout") onClearThread(pid);
-      else if (act === "refresh-logs" || act === "clear-thread") onRefreshLogs(pid);
+      else if (act === "desktop-logout" || act === "clear-thread") onClearThread(pid);
+      else if (act === "refresh-logs") onRefreshLogs(pid, actEl);
+      else if (act === "open-log") {
+        openLogModal(pid);
+        loadLogs(pid).catch(function (err) { logCatch("promise", err); });
+      }
       else if (act === "clear-logs") {
         // HARD_GATE#853: real backend clear (not FE-only fake clear)
         if (!pid) return;
         const btn = ev.target.closest("[data-act]");
         if (btn) btn.disabled = true;
-        api("/api/profiles/" + encodeURIComponent(pid) + "/logs", { method: "DELETE" })
+        api("/api/profiles/" + encodeURIComponent(pid) + "/logs", { method: "DELETE", timeoutMs: 15000 })
           .then(function (data) {
             state.logs[pid] = [];
-    try { patchCardDeskStatus(pid); } catch (_e) { logCatch("catch", _e); }
+            try { patchCardDeskStatus(pid); } catch (_e) { logCatch("catch", _e); }
             state._logClearedAt = state._logClearedAt || {};
             state._logClearedAt[pid] = Date.now();
             applyLogsToDom(pid, true);
@@ -1167,7 +1220,7 @@
             pushGlobal("[" + pid + "] 卡片日志已清空（后端缓冲 " + n + "）");
           })
           .catch(function (err) {
-            toast((err && err.message) || "清空日志失败", "error");
+            toast((err && err.message) || "清空日志失败", true);
             pushGlobal("[" + pid + "] 清空日志失败: " + ((err && err.message) || err), "error");
           })
           .finally(function () {
@@ -1227,6 +1280,18 @@
         const actEl = ev.target.closest("[data-act]");
         if (!actEl) return;
         const act = actEl.getAttribute("data-act");
+        if (act === "toggle-password") {
+          ev.preventDefault();
+          const row = actEl.closest(".field-row");
+          const inp = row && row.querySelector('input[data-key="password"]');
+          if (inp) {
+            const show = inp.type === "password";
+            inp.type = show ? "text" : "password";
+            actEl.textContent = show ? "隐藏" : "显示";
+            actEl.setAttribute("aria-pressed", show ? "true" : "false");
+          }
+          return;
+        }
         // login button inside the modal carries data-id (not data-pid); fall
         // back to it and to the open modal's configPid.
         const pid = actEl.getAttribute("data-pid") || actEl.getAttribute("data-id") || state.configPid || "";

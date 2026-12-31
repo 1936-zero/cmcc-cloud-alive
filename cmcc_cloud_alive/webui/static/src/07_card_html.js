@@ -135,8 +135,8 @@
       (open ? ' aria-expanded="true"' : ' aria-expanded="false"') +
       ">配置</button>" +
       '<button type="button" class="btn btn-ghost" data-act="refresh-logs" ' +
-      (busy ? "disabled" : "") +
-      ' title="清空本卡片日志显示（不影响保活任务）">刷新日志</button>' +
+      (busy || state.logRefreshing[pid] ? "disabled" : "") +
+      ' title="从服务端重新读取本卡片日志">刷新日志</button>' +
       '<button type="button" class="btn btn-ghost" data-act="clear-logs" ' +
       (busy ? "disabled" : "") +
       ">清空日志</button>" +
@@ -145,7 +145,9 @@
       /* HARD_GATE#810: dblclick whole log panel (head+box) → full modal */
       '<div class="card-surface-dual card-surface-log-only">' +
       '<div class="log-panel surface-log card-log-expanded" title="双击日志查看完整记录">' +
-      '<div class="log-panel-head"><span>日志（常显最近 6 条；双击看全部）</span></div>' +
+      '<div class="log-panel-head"><span>日志（常显最近 6 条；双击看全部）</span><button type="button" class="btn-log-expand" data-act="open-log" data-pid="' +
+      esc(pid) +
+      '" title="查看完整日志">查看全部</button></div>' +
       '<div class="log-box log-viewport" data-log="' +
       esc(pid) +
       '" title="双击查看完整日志">' +
@@ -193,11 +195,14 @@
       esc(d.username || "") +
       '" /></label>' +
       '<label class="field"><span>密码</span>' +
-      '<input type="text" autocomplete="new-password" data-pid="' +
+      '<div class="field-row">' +
+      '<input type="password" autocomplete="new-password" data-pid="' +
       esc(pid) +
       '" data-key="password" placeholder="' +
       (p.hasPassword ? "已保存，不改请留空" : "请输入密码") +
-      '" value="" /></label>' +
+      '" value="" />' +
+      '<button type="button" class="btn btn-ghost btn-sm pwd-toggle" data-act="toggle-password" aria-pressed="false" title="显示或隐藏密码">显示</button>' +
+      "</div></label>" +
       /* HARD_GATE#layout_fix LOGIN_WITH_SAVE: 登录迁到底部与保存并列；保留轻提示 */
       '<p class="field-hint login-hint-inline span-2">登录后加载云桌面列表，不会启动保活（底部「登录」）</p>' +
       '<div class="field span-2 desktop-field config-desktop-field">' +      "<span>云桌面</span>" +
@@ -310,7 +315,7 @@
     body.innerHTML = configFormHtml(p);
     modal.classList.remove("hidden");
     modal.setAttribute("aria-hidden", "false");
-    renderCards();
+    renderCards({ skipLogFetch: true });
     setTimeout(function () {
       const first = body.querySelector('input:not([type="radio"]), select, input[type="radio"]');
       if (first) {
@@ -372,34 +377,79 @@
     }
     const body = $("#config-modal-body");
     if (body) body.innerHTML = "";
-    renderCards();
+    renderCards({ skipLogFetch: true });
   }
 
-  function renderCards() {
+  function syncComposerCollapse() {
+    const sec = $("#composer");
+    const toggleBtn = $("#btn-toggle-composer");
+    const headBtn = $("#composer-collapse-btn");
+    if (!sec) return;
+    const hasProfiles = (state.profiles || []).length > 0;
+    if (!state.composerUserToggled) {
+      state.composerCollapsed = hasProfiles;
+    }
+    sec.classList.toggle("is-collapsed", !!state.composerCollapsed);
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", state.composerCollapsed ? "false" : "true");
+      toggleBtn.textContent = state.composerCollapsed ? "+ 新建账号" : "收起新建";
+    }
+    if (headBtn) {
+      headBtn.setAttribute("aria-expanded", state.composerCollapsed ? "false" : "true");
+      headBtn.textContent = state.composerCollapsed ? "展开" : "收起";
+    }
+  }
+
+  function renderCards(opts) {
+    opts = opts || {};
     const root = $("#timeline");
     const empty = $("#empty-state");
     if (!root) return;
     renderStats();
+    syncComposerCollapse();
     /* HARD_GATE#851: belt-and-suspenders draft hide */
-    const visible = (state.profiles || []).filter(function (p) {
+    const allVisible = (state.profiles || []).filter(function (p) {
       return p && !p.draft && p.draft !== true && p.draft !== 1 && p.draft !== "1";
     });
+    if (!allVisible.length) {
+      root.innerHTML = "";
+      if (empty) {
+        empty.hidden = false;
+        const pEl = empty.querySelector("p");
+        if (pEl) pEl.textContent = "还没有账号。在「新建账号」填好信息，点「保存并保活」。";
+      }
+      return;
+    }
+    const flt = state.statusFilter || "all";
+    const visible = flt === "all"
+      ? allVisible
+      : allVisible.filter(function (p) {
+          const st = statusOf(p);
+          if (flt === "idle") return st !== "running" && st !== "error";
+          return st === flt;
+        });
     if (!visible.length) {
       root.innerHTML = "";
-      if (empty) empty.hidden = false;
+      if (empty) {
+        empty.hidden = false;
+        const pEl = empty.querySelector("p");
+        if (pEl) pEl.textContent = "当前筛选下暂无账号，点击顶部「账号」可查看全部。";
+      }
       return;
     }
     if (empty) empty.hidden = true;
     root.innerHTML = visible.map(cardHtml).join("");
     // HARD_GATE#838: after rebuild, pin each card log to latest 6
-    state.profiles.forEach(function (p) {
+    visible.forEach(function (p) {
       if (!p || !p.id) return;
       const panel =
         $('.log-viewport[data-log="' + p.id + '"]') ||
         $('.log-box[data-log="' + p.id + '"]');
       if (panel) panel.scrollTop = panel.scrollHeight;
       if (!state.logs[p.id] || !state.logs[p.id].length) {
-        loadLogs(p.id).catch(function (err) { logCatch("promise", err); });
+        if (!opts.skipLogFetch) {
+          loadLogs(p.id).catch(function (err) { logCatch("promise", err); });
+        }
       } else {
         applyLogsToDom(p.id, true);
       }

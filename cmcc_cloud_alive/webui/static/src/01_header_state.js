@@ -37,5 +37,15 @@
     },
     /* HARD_GATE#871: 从日志/桌面列表缓存的云桌面状态文案 */
     desktopStatusByPid: Object.create(null),
+    logRefreshing: Object.create(null),
+    topRefreshing: false,
+    statusFilter: "all",
+    composerCollapsed: false,
+    composerUserToggled: false,
+    lastSyncAt: "",
+    _profilesReqSeq: 0,
+    _profilesAppliedSeq: 0,
+    _globalLogsReqSeq: 0,
+    _globalLogsAppliedSeq: 0,
   };
 

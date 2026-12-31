@@ -55,6 +55,7 @@
       DESKTOP_REQUIRED: "请先选择云桌面再启动",
       NETWORK: "网络异常，请稍后重试",
       TIMEOUT: "请求超时，请稍后重试",
+      INVALID_RESPONSE: "服务返回异常响应（非 JSON，可能正在维护）",
     };
     let base = "";
     if (code && map[code]) {
@@ -109,6 +110,7 @@
       }, opts.timeoutMs);
     }
     let res;
+    let text = "";
     try {
       const fetchOpts = {
         method: opts.method || "GET",
@@ -117,6 +119,7 @@
       };
       if (controller) fetchOpts.signal = controller.signal;
       res = await fetch(path, fetchOpts);
+      text = await res.text();
     } catch (e) {
       if (timedOut || (e && e.name === "AbortError")) {
         const err = new Error("请求超时，请稍后重试");
@@ -129,12 +132,13 @@
     } finally {
       if (timer) clearTimeout(timer);
     }
-    const text = await res.text();
     let data = null;
+    let parseFailed = false;
     if (text) {
       try {
         data = JSON.parse(text);
       } catch (_) {
+        parseFailed = true;
         data = { raw: text };
       }
     }
@@ -148,6 +152,25 @@
       );
       err.status = res.status;
       err.code = u.code || "";
+      err.nextStep = u.nextStep || "";
+      err.payload = data;
+      err.data = data;
+      err.message = humanError(err, err.message);
+      throw err;
+    }
+    if (parseFailed) {
+      const err = new Error("服务返回非 JSON 响应（可能正在维护或代理异常）");
+      err.status = res.status;
+      err.code = "INVALID_RESPONSE";
+      err.payload = data;
+      err.data = data;
+      throw err;
+    }
+    if (data && typeof data === "object" && data.ok === false) {
+      const u = unwrapApiError(data);
+      const err = new Error(humanError(data, "请求失败"));
+      err.status = res.status;
+      err.code = u.code || "API_ERROR";
       err.nextStep = u.nextStep || "";
       err.payload = data;
       err.data = data;

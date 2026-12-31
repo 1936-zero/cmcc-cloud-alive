@@ -3,13 +3,17 @@
     try {
       const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
       const data = await api("/api/jobs", apiOpts);
-      const jobs = (data && data.jobs) || data || [];
-      const list = Array.isArray(jobs) ? jobs : [];
+      const jobs = Array.isArray(data) ? data : (data && data.jobs);
+      if (!Array.isArray(jobs)) {
+        const err = new Error("任务列表响应格式异常");
+        err.code = "INVALID_RESPONSE";
+        throw err;
+      }
       // HARD_GATE#R3: wipe then single-writer rebuild
       state.jobsById = Object.create(null);
       state.jobsByProfile = Object.create(null);
-      for (let i = 0; i < list.length; i++) {
-        upsertJob(list[i] || {}, { replace: true, force: true });
+      for (let i = 0; i < jobs.length; i++) {
+        upsertJob(jobs[i] || {}, { replace: true, force: true });
       }
       return true;
     } catch (e) {
@@ -21,23 +25,38 @@
 
   async function loadProfiles(forceExpandNone, opts) {
     opts = opts || {};
+    const seq = ++state._profilesReqSeq;
     try {
       if (!opts.skipJobs) {
-        await loadJobs(opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined);
+        await loadJobs(opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs, rethrow: !!opts.rethrow } : undefined);
       }
       const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
       const data = await api("/api/profiles", apiOpts);
+      if (!data || !Array.isArray(data.profiles)) {
+        const err = new Error("账号列表响应格式异常");
+        err.code = "INVALID_RESPONSE";
+        throw err;
+      }
+      if (seq < state._profilesAppliedSeq) {
+        return true;
+      }
+      state._profilesAppliedSeq = seq;
       /* HARD_GATE#851: never show draft profiles on timeline */
-      state.profiles = ((data && data.profiles) || []).filter(function (p) {
+      state.profiles = data.profiles.filter(function (p) {
         return p && !p.draft && p.draft !== true && p.draft !== 1 && p.draft !== "1";
       });
       for (let i = 0; i < state.profiles.length; i++) {
-        ensureDraft(state.profiles[i].id, state.profiles[i]);
+        const p = state.profiles[i];
+        const d = ensureDraft(p.id, p);
+        if (state.configPid !== p.id && p.displayName) {
+          d.displayName = p.displayName;
+        }
       }
       if (forceExpandNone) {
         /* config modal pid kept independently */
       }
-      renderCards();
+      renderCards({ skipLogFetch: !!opts.skipLogFetch });
+      updateSyncStatus(true);
       return true;
     } catch (e) {
       if (!opts.silentError) {
@@ -49,30 +68,42 @@
     }
   }
 
-  async function loadLogs(pid, toastOk) {
+  async function loadLogs(pid, toastOk, opts) {
+    opts = opts || {};
     // HARD_GATE#855/#854 LOG_POLL_6S: pull + fingerprint paint; empty API must not erase fresher local SSE buffer
     try {
+      const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
       const data = await api(
-        "/api/profiles/" + encodeURIComponent(pid) + "/logs"
+        "/api/profiles/" + encodeURIComponent(pid) + "/logs",
+        apiOpts
       );
-      const lines = (data && data.lines) || [];
+      if (!data || !Array.isArray(data.lines)) {
+        const err = new Error("日志响应格式异常");
+        err.code = "INVALID_RESPONSE";
+        throw err;
+      }
+      const lines = data.lines;
       const prev = state.logs[pid] || [];
       const prevFp = logsFingerprint(prev);
+      const forcePaint = !!(toastOk || opts.forcePaint);
       // If backend returns empty but local still has lines and this is not a forced refresh
       // after clear, keep local until next non-empty pull (SSE may be ahead of poll race).
-      // Forced toastOk / explicit clear path already zeroed state.logs.
-      if (lines.length === 0 && prev.length > 0 && !toastOk) {
-        // keep prev; still ensure DOM painted
+      if (lines.length === 0 && prev.length > 0 && !forcePaint) {
         applyLogsToDom(pid, false);
-        return;
+        return true;
       }
       state.logs[pid] = lines;
-    try { patchCardDeskStatus(pid); } catch (_e) { logCatch("catch", _e); }
+      try { patchCardDeskStatus(pid); } catch (_e) { logCatch("catch", _e); }
       const nextFp = logsFingerprint(lines);
-      if (toastOk || prevFp !== nextFp) applyLogsToDom(pid, !!toastOk);
+      if (forcePaint || prevFp !== nextFp) applyLogsToDom(pid, forcePaint);
       if (toastOk) toast("日志已刷新");
+      return true;
     } catch (e) {
-      pushGlobal("[" + pid + "] 日志读取失败: " + humanError(e), "error");
+      if (!opts.silentError) {
+        pushGlobal("[" + pid + "] 日志读取失败: " + humanError(e), "error");
+      }
+      if (opts.rethrow) throw e;
+      return false;
     }
   }
 
@@ -85,7 +116,12 @@
       const q = ids.map(function (x) { return encodeURIComponent(x); }).join(",");
       const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
       const data = await api("/api/logs/batch?profileIds=" + q + "&limit=200", apiOpts);
-      const bag = (data && data.logs) || {};
+      if (!data || typeof data.logs !== "object" || data.logs === null || Array.isArray(data.logs)) {
+        const err = new Error("批量日志响应格式异常");
+        err.code = "INVALID_RESPONSE";
+        throw err;
+      }
+      const bag = data.logs;
       ids.forEach(function (pid) {
         const lines = Array.isArray(bag[pid]) ? bag[pid] : [];
         const prev = state.logs[pid] || [];

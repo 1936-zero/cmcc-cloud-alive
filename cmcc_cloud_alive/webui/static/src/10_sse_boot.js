@@ -193,10 +193,19 @@
   function startPolling() {
     // HARD_GATE#831: profile/status poll 4s; card logs poll 6s (HARD_GATE#852)
     setInterval(async function () {
+      if (state.topRefreshing) return;
+      const seq = ++state._profilesReqSeq;
       try {
-        await loadJobs();
-        const data = await api("/api/profiles");
-        const next = ((data && data.profiles) || []).filter(function (p) {
+        await loadJobs({ timeoutMs: 12000 });
+        const data = await api("/api/profiles", { timeoutMs: 12000 });
+        if (!data || !Array.isArray(data.profiles)) {
+          return;
+        }
+        if (state.topRefreshing || seq < state._profilesAppliedSeq || seq < state._profilesReqSeq) {
+          return;
+        }
+        state._profilesAppliedSeq = seq;
+        const next = data.profiles.filter(function (p) {
           return p && !p.draft && p.draft !== true && p.draft !== 1 && p.draft !== "1";
         });
         const prevMap = Object.create(null);
@@ -212,9 +221,6 @@
               needFull = true;
               break;
             }
-            if (prevMap[id] !== statusOf(next[i])) {
-              // status change handled below via patch; still need profile data swap
-            }
           }
         }
         const idSetPrev = state.profiles
@@ -229,6 +235,7 @@
           .join("\0");
         if (idSetPrev !== idSetNext) needFull = true;
         state.profiles = next;
+        updateSyncStatus(true);
         const active = document.activeElement;
         const keepPid =
           active && active.getAttribute ? active.getAttribute("data-pid") : null;
@@ -288,24 +295,24 @@
       } catch (_) { logCatch("catch", _); }
     }, 4000);
 
-        setInterval(async function () {
+    setInterval(async function () {
+      if (state.topRefreshing) return;
       try {
         // HARD_GATE#855 / #852 / R2: 6s log poll — single batch + applyLogsToDom (fingerprint), never full-render
         const list = state.profiles || [];
         const ids = list.map(function (p) { return p.id; }).filter(Boolean);
-        if (ids.length) await loadLogsBatch(ids, false);
+        if (ids.length) await loadLogsBatch(ids, false, { timeoutMs: 12000 });
       } catch (_) { logCatch("catch", _); }
     }, 6000); /* HARD_GATE#856/#855/#852: card log poll 6s */
   }
 
   function wireChrome() {
-    let topRefreshing = false;
     $("#btn-refresh") &&
       $("#btn-refresh").addEventListener("click", async function () {
         // HARD_GATE#843: top refresh reloads profiles + jobs + all card logs (minute paint path)
         const btn = $("#btn-refresh");
-        if (topRefreshing || (btn && btn.disabled)) return;
-        topRefreshing = true;
+        if (state.topRefreshing || (btn && btn.disabled)) return;
+        state.topRefreshing = true;
         const origText = btn ? btn.textContent || "刷新" : "刷新";
         if (btn) {
           btn.disabled = true;
@@ -316,21 +323,23 @@
         try {
           const reqOpts = { rethrow: true, silentError: true, timeoutMs: 15000 };
           await loadJobs(reqOpts);
-          await loadProfiles(false, Object.assign({ skipJobs: true }, reqOpts));
+          await loadProfiles(false, Object.assign({ skipJobs: true, skipLogFetch: true }, reqOpts));
           const ids = state.profiles.map(function (p) { return p.id; });
-          // HARD_GATE#R2: batch card logs (one request)
+          // HARD_GATE#R2: batch card logs (one request, no extra per-card GET)
           if (ids.length) {
             await loadLogsBatch(ids, false, reqOpts);
           }
           await loadGlobalLogs(reqOpts);
+          updateSyncStatus(true);
           toast("已刷新账号与日志");
           pushGlobal("整页刷新完成 · " + ids.length + " 个账号");
         } catch (e) {
           const msg = humanError(e, "刷新失败");
+          updateSyncStatus(false, "刷新失败");
           toast(msg.indexOf("刷新失败") === 0 ? msg : "刷新失败：" + msg, true);
           pushGlobal("整页刷新失败: " + msg, "error");
         } finally {
-          topRefreshing = false;
+          state.topRefreshing = false;
           if (btn) {
             btn.disabled = false;
             btn.classList.remove("is-loading");
@@ -339,6 +348,55 @@
           }
         }
       });
+
+    // UX: toggle collapsible composer from topbar or composer head
+    function toggleComposer() {
+      state.composerUserToggled = true;
+      state.composerCollapsed = !state.composerCollapsed;
+      syncComposerCollapse();
+      if (!state.composerCollapsed) {
+        const sec = $("#composer");
+        if (sec && sec.scrollIntoView) {
+          try { sec.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (_) {}
+        }
+      }
+    }
+    $("#btn-toggle-composer") &&
+      $("#btn-toggle-composer").addEventListener("click", toggleComposer);
+    $("#composer-collapse-btn") &&
+      $("#composer-collapse-btn").addEventListener("click", toggleComposer);
+
+    // UX: clickable stat pills filter cards by status
+    const statsRoot = $("#top-stats");
+    if (statsRoot) {
+      statsRoot.addEventListener("click", function (ev) {
+        const pill = ev.target && ev.target.closest ? ev.target.closest("[data-k]") : null;
+        if (!pill) return;
+        const k = pill.getAttribute("data-k") || "total";
+        const nextFilter = k === "total" ? "all" : (state.statusFilter === k ? "all" : k);
+        state.statusFilter = nextFilter;
+        renderCards({ skipLogFetch: true });
+      });
+    }
+
+    // UX: explicit expand button for global run log (mobile-friendly alternative to dblclick)
+    $("#btn-expand-global-log") &&
+      $("#btn-expand-global-log").addEventListener("click", function () {
+        openLogModal("__global__");
+      });
+
+    // P1: composer password show/hide toggle
+    const cPwdShow = $("#c-password-show");
+    const cPwdInput = $("#c-password");
+    if (cPwdShow && cPwdInput) {
+      cPwdShow.addEventListener("click", function () {
+        const show = cPwdInput.type === "password";
+        cPwdInput.type = show ? "text" : "password";
+        cPwdShow.textContent = show ? "隐藏" : "显示";
+        cPwdShow.setAttribute("aria-pressed", show ? "true" : "false");
+      });
+    }
+
     $("#btn-token") &&
       $("#btn-token").addEventListener("click", function () {
         openTokenDialog();
@@ -351,6 +409,11 @@
     $("#c-clear") &&
       $("#c-clear").addEventListener("click", function () {
         clearComposer();
+        if (cPwdInput) cPwdInput.type = "password";
+        if (cPwdShow) {
+          cPwdShow.textContent = "显示";
+          cPwdShow.setAttribute("aria-pressed", "false");
+        }
       });
     ensureComposerLoginBtn();
     $("#c-login") &&

@@ -51,12 +51,41 @@
       });
   }
 
+  function updateSyncStatus(ok, label) {
+    const el = $("#sync-status");
+    if (!el) return;
+    if (ok) {
+      const d = new Date();
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      const ss = String(d.getSeconds()).padStart(2, "0");
+      state.lastSyncAt = hh + ":" + mm + ":" + ss;
+      el.textContent = label || "已同步 " + state.lastSyncAt;
+      el.classList.remove("is-error");
+      el.classList.add("is-ok");
+    } else {
+      el.textContent = label || "同步失败";
+      el.classList.remove("is-ok");
+      el.classList.add("is-error");
+    }
+  }
+
   async function loadGlobalLogs(opts) {
     opts = opts || {};
+    const seq = ++state._globalLogsReqSeq;
     try {
       const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
       const res = await api("/api/global-logs?limit=500", apiOpts);
-      const lines = (res && res.lines) || [];
+      if (!res || !Array.isArray(res.lines)) {
+        const err = new Error("运行日志响应格式异常");
+        err.code = "INVALID_RESPONSE";
+        throw err;
+      }
+      if (seq < state._globalLogsAppliedSeq) {
+        return state.globalLog || [];
+      }
+      state._globalLogsAppliedSeq = seq;
+      const lines = res.lines;
       state.globalLog = lines.map(function (x) {
         return {
           at: x.at || "",
@@ -76,12 +105,19 @@
   }
 
   async function clearGlobalLogs() {
-    state.globalLog = [];
-    renderGlobalLog();
+    const btn = $("#btn-clear-log");
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
     try {
-      await api("/api/global-logs", { method: "DELETE" });
+      await api("/api/global-logs", { method: "DELETE", timeoutMs: 15000 });
+      state.globalLog = [];
+      renderGlobalLog();
+      toast("运行日志已清空");
     } catch (e) {
-      /* keep local cleared; next load may restore if backend failed */
+      const msg = humanError(e, "清空运行日志失败");
+      toast(msg.indexOf("清空") === 0 ? msg : "清空运行日志失败：" + msg, true);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -302,9 +338,13 @@
       idle: "空闲 " + counts.idle,
       error: "异常 " + counts.error,
     };
+    const activeFilter = state.statusFilter || "all";
     $$("[data-k]", root).forEach(function (el) {
       const k = el.getAttribute("data-k");
       if (map[k] != null) el.textContent = map[k];
+      const on = (k === "total" && activeFilter === "all") || k === activeFilter;
+      el.classList.toggle("is-active", on);
+      el.setAttribute("aria-pressed", on ? "true" : "false");
     });
   }
 

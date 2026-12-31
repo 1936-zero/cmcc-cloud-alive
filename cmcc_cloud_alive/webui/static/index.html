@@ -6,7 +6,7 @@
   <title>爱家移动云电脑</title>
   <meta name="color-scheme" content="light" />
   <link rel="icon" type="image/png" href="/static/logo.png?v=869a" />
-  <link rel="stylesheet" href="/static/app.css?v=phaseC-r5-20260722" />
+  <link rel="stylesheet" href="/static/app.css?v=r3-20261231" />
 </head>
 <body>
   <!-- Access gate (8317-style): setup / login before console -->
@@ -62,13 +62,15 @@
           <p class="brand-sub">云电脑保活管理台 · 关掉页面仍在后台运行</p>
         </div>
       </div>
-      <div class="top-stats" id="top-stats" aria-live="polite">
-        <span class="stat" data-k="total">账号 0</span>
-        <span class="stat stat-run" data-k="running">保活 0</span>
-        <span class="stat" data-k="idle">空闲 0</span>
-        <span class="stat stat-err" data-k="error">异常 0</span>
+      <div class="top-stats" id="top-stats" aria-live="polite" role="group" aria-label="按状态筛选账号">
+        <button type="button" class="stat is-active" data-k="total" aria-pressed="true" title="显示全部账号">账号 0</button>
+        <button type="button" class="stat stat-run" data-k="running" aria-pressed="false" title="筛选保活中账号">保活 0</button>
+        <button type="button" class="stat" data-k="idle" aria-pressed="false" title="筛选空闲/已停止账号">空闲 0</button>
+        <button type="button" class="stat stat-err" data-k="error" aria-pressed="false" title="筛选异常账号">异常 0</button>
       </div>
       <div class="top-actions">
+        <span class="sync-status" id="sync-status" aria-live="polite">就绪</span>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-toggle-composer" aria-expanded="true" title="展开或收起新建账号表单">+ 新建账号</button>
         <button type="button" class="btn btn-ghost" id="btn-token" title="设置 / 修改访问密钥">设置令牌</button>
         <button type="button" class="btn btn-ghost" id="btn-refresh" title="刷新">刷新</button>
         <button type="button" class="btn btn-ghost" id="btn-help" title="查看帮助">查看帮助</button>
@@ -76,10 +78,24 @@
     </header>
 
     <main class="main">
+      <section class="timeline-wrap">
+        <div class="timeline-head">
+          <h2>账号时间线</h2>
+          <p class="hint" id="timeline-hint">多账号并列运行；点顶部状态胶囊可快速筛选，点「配置」展开账号设置。</p>
+        </div>
+        <div class="timeline" id="timeline" aria-live="polite"></div>
+        <div class="empty" id="empty-state" hidden>
+          <p>还没有账号。在「新建账号」填好信息，点「保存并保活」。</p>
+        </div>
+      </section>
+
       <section class="composer" id="composer" aria-label="新建账号并开始保活">
         <div class="composer-head">
-          <h2>新建账号</h2>
-          <p class="hint">新增账号一次性全配置，可用于登录、拉取云桌面或保存到列表。</p>
+          <div class="composer-head-left">
+            <h2>新建账号</h2>
+            <p class="hint">新增账号一次性全配置，可用于登录、拉取云桌面或保存到列表。</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="composer-collapse-btn" aria-expanded="true">收起</button>
         </div>
         <form id="composer-form" autocomplete="off" novalidate>
           <!-- HARD_GATE#842: reference layout — 账号信息 / 连接配置 / 云桌面表格 -->
@@ -96,13 +112,16 @@
               </label>
               <label class="field">
                 <span>密码<span class="req">*</span></span>
-                <input type="text" name="password" id="c-password" placeholder="登录密码" required autocomplete="current-password" />
+                <div class="field-row">
+                  <input type="password" name="password" id="c-password" placeholder="登录密码" required autocomplete="current-password" />
+                  <button type="button" class="btn btn-ghost btn-sm pwd-toggle" id="c-password-show" aria-pressed="false" title="显示或隐藏密码">显示</button>
+                </div>
               </label>
               <div class="field field-login-cta">
                 <span class="field-spacer" aria-hidden="true">&nbsp;</span>
                 <div class="login-cta-pair">
-                  <button type="button" class="btn btn-primary btn-login-cta" id="c-login" title="主帐号登录并加载官方云桌面列表（不启动保活）">主帐号获取云桌面</button>
-                  <button type="button" class="btn btn-secondary btn-login-cta" id="c-login-sub" title="子帐号登录并加载官方云桌面列表（不启动保活）">子帐号获取云桌面</button>
+                  <button type="button" class="btn btn-secondary btn-login-cta" id="c-login" title="主帐号登录并加载官方云桌面列表（不启动保活）">主帐号获取云桌面</button>
+                  <button type="button" class="btn btn-ghost btn-login-cta" id="c-login-sub" title="子帐号登录并加载官方云桌面列表（不启动保活）">子帐号获取云桌面</button>
                 </div>
               </div>
             </div>
@@ -199,21 +218,13 @@
         </form>
       </section>
 
-      <section class="timeline-wrap">
-        <div class="timeline-head">
-          <h2>账号时间线</h2>
-          <p class="hint" id="timeline-hint">多账号并列运行；日志与配置按钮常显，点「配置」才展开账号表单。</p>
-        </div>
-        <div class="timeline" id="timeline" aria-live="polite"></div>
-        <div class="empty" id="empty-state" hidden>
-          <p>还没有账号。在上方填好信息，点「保存并保活」。</p>
-        </div>
-      </section>
-
       <section class="global-log-panel" aria-label="运行日志（双击查看全部）">
         <div class="panel-head">
           <h3>运行日志（双击查看全部）</h3>
-          <button type="button" class="btn btn-ghost" id="btn-clear-log">清空</button>
+          <div class="panel-head-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-expand-global-log" title="全屏查看运行日志">查看全部</button>
+            <button type="button" class="btn btn-ghost" id="btn-clear-log">清空</button>
+          </div>
         </div>
         <div class="log-box log-viewport" id="global-log"></div>
         <p class="sys-info" id="sys-info"></p>
@@ -314,6 +325,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=phaseC-r5-20260722"></script>
+  <script src="/static/app.js?v=r3-20261231"></script>
 </body>
 </html>

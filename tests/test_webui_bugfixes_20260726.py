@@ -213,5 +213,72 @@ class TestSharedToken(unittest.TestCase):
         self.assertEqual(shared.get("sohoToken"), "NEW")
 
 
+class TestRound3WebUIRegressions(unittest.TestCase):
+    def setUp(self) -> None:
+        os.environ.pop("CMCC_WEBUI_TOKEN", None)
+        _fresh_home()
+        from starlette.testclient import TestClient
+        import cmcc_cloud_alive.webui.app as appmod
+
+        self.appmod = appmod
+        self.TestClient = TestClient
+
+    def test_patch_display_name_persists_without_affecting_other_profile(self) -> None:
+        with self.TestClient(self.appmod.app, raise_server_exceptions=False) as c:
+            r1 = c.post("/api/profiles", json={"displayName": "DemoA", "username": "uA"})
+            r2 = c.post("/api/profiles", json={"displayName": "DemoB", "username": "uB"})
+            self.assertIn(r1.status_code, (200, 201))
+            self.assertIn(r2.status_code, (200, 201))
+            pid_a = r1.json()["profile"]["id"]
+            pid_b = r2.json()["profile"]["id"]
+
+            rp = c.patch(f"/api/profiles/{pid_a}", json={"displayName": "DemoA-Renamed"})
+            self.assertEqual(rp.status_code, 200)
+            self.assertEqual(rp.json()["profile"]["displayName"], "DemoA-Renamed")
+
+            rl = c.get("/api/profiles")
+            self.assertEqual(rl.status_code, 200)
+            by_id = {p["id"]: p for p in rl.json()["profiles"]}
+            self.assertEqual(by_id[pid_a]["displayName"], "DemoA-Renamed")
+            self.assertEqual(by_id[pid_b]["displayName"], "DemoB")
+
+    def test_static_frontend_round3_contracts_and_build_parity(self) -> None:
+        static_dir = Path(__file__).resolve().parent.parent / "cmcc_cloud_alive" / "webui" / "static"
+        html = (static_dir / "index.html").read_text(encoding="utf-8")
+        app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+        src_dir = static_dir / "src"
+        parts = sorted(src_dir.glob("[0-9][0-9]_*.js"))
+        built = "".join(p.read_text(encoding="utf-8") for p in parts)
+        self.assertEqual(app_js, built, "static/app.js must match concatenated src/*.js")
+
+        # P1: password inputs default to type=password (no plaintext default)
+        self.assertIn('type="password" name="password" id="c-password"', html)
+        self.assertNotIn('type="text" name="password" id="c-password"', html)
+        self.assertIn('type="password" autocomplete="new-password"', app_js)
+        self.assertIn('data-act="toggle-password"', app_js)
+
+        # P1: timeout cleared in finally after res.text(), non-JSON/ok:false rejected
+        self.assertIn("INVALID_RESPONSE", app_js)
+        self.assertIn("await res.text()", app_js)
+
+        # P1: onRefreshLogs calls loadLogs instead of clearing local state
+        self.assertIn("async function onRefreshLogs", app_js)
+        self.assertIn("await loadLogs(pid, false", app_js)
+
+        # P1: onSave sends PATCH with displayName
+        self.assertIn('method: "PATCH"', app_js)
+
+        # P2: clearGlobalLogs waits for DELETE before clearing DOM
+        self.assertIn('await api("/api/global-logs", { method: "DELETE"', app_js)
+
+        # P2: top refresh skips per-card log fetches in renderCards
+        self.assertIn("skipLogFetch: true", app_js)
+
+        # UX: cards above composer + filter pills + sync status + explicit log expand
+        self.assertLess(html.index('id="timeline"'), html.index('id="composer"'))
+        self.assertIn('id="sync-status"', html)
+        self.assertIn('id="btn-expand-global-log"', html)
+
+
 if __name__ == "__main__":
     unittest.main()

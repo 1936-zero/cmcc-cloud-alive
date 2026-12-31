@@ -2704,6 +2704,98 @@ button.desk-refresh-cta:hover,
     transform: rotate(360deg);
   }
 }
+/* UX upgrades: collapsible composer, sync status, filterable stat pills, explicit log expand, password toggle */
+.composer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.composer.is-collapsed form {
+  display: none !important;
+}
+.composer.is-collapsed {
+  padding-bottom: 14px;
+}
+.composer.is-collapsed .composer-head {
+  margin-bottom: 0;
+}
+.sync-status {
+  font-size: 12px;
+  color: var(--text-soft, #6b7280);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+.sync-status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9ca3af;
+  display: inline-block;
+}
+.sync-status.is-ok::before {
+  background: #16a34a;
+}
+.sync-status.is-error {
+  color: #b42318;
+}
+.sync-status.is-error::before {
+  background: #dc2626;
+}
+.top-stats button.stat {
+  cursor: pointer;
+  font: inherit;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+.top-stats button.stat:hover {
+  border-color: rgba(47, 107, 255, 0.45);
+}
+.top-stats button.stat.is-active {
+  box-shadow: 0 0 0 2px rgba(47, 107, 255, 0.22);
+  font-weight: 600;
+}
+.log-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.btn-log-expand {
+  border: 1px solid rgba(20, 40, 80, 0.16);
+  background: #fff;
+  color: #374151;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-log-expand:hover {
+  border-color: rgba(47, 107, 255, 0.5);
+  color: #2f6bff;
+}
+.panel-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pwd-toggle {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.toast {
+  pointer-events: none;
+}
+@media (max-width: 640px) {
+  .sync-status {
+    display: none;
+  }
+}
 
 /* log modal close always clickable above mask */
 .log-full-modal,
@@ -5514,5 +5606,15 @@ html body article.card .card-summary strong,
     max-width: none !important;
     align-self: stretch !important;
     box-sizing: border-box !important;
+  }
+}
+
+#composer-collapse-btn {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+@media (max-width: 640px) {
+  .topbar {
+    position: static !important;
   }
 }
