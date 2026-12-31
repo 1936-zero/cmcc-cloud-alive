@@ -837,8 +837,11 @@ function wireAccessGate() {
         err.code = "TIMEOUT";
         throw err;
       }
+      const detail = e && e.message ? String(e.message) : "";
+      try { console.warn("[cmcc-api NETWORK]", fetchOpts.method, path, detail); } catch (_) {}
       const err = new Error("网络异常，请稍后重试");
       err.code = "NETWORK";
+      err.causeMessage = detail;
       throw err;
     } finally {
       if (timer) clearTimeout(timer);
@@ -2684,7 +2687,7 @@ function setComposerMsg(text, kind) {
     for (let i = 0; i < inputs.length; i++) {
       const el = inputs[i];
       if ((el.type === "radio" || el.type === "checkbox") && !el.checked) continue;
-      applyDraftFromEl(el);
+      applyDraftFromEl(el, { silent: true });
     }
     // Read ONLY currently active segment buttons (never overwrite with inactive buttons or fire extra PATCHes)
     const activeSegs = form.querySelectorAll(".seg-btn.active[data-key]");
@@ -3800,7 +3803,8 @@ function setComposerMsg(text, kind) {
   }
 
 
-  function applyDraftFromEl(el) {
+  function applyDraftFromEl(el, opts) {
+    const silent = !!(opts && opts.silent);
     const pid = el.getAttribute("data-pid");
     const key = el.getAttribute("data-key");
     if (!pid || !key) return;
@@ -3822,20 +3826,22 @@ function setComposerMsg(text, kind) {
       if (matched) {
         applyOfficialFromDesktop(d, matched);
       }
-      const root = el.closest(".desk-seg");
-      if (root) {
-        const items = root.querySelectorAll(".desk-seg-item");
-        for (let i = 0; i < items.length; i++) {
-          items[i].classList.toggle(
-            "is-active",
-            items[i].contains(el) || (items[i].querySelector("input") || {}).checked
-          );
+      if (!silent) {
+        const root = el.closest(".desk-seg");
+        if (root) {
+          const items = root.querySelectorAll(".desk-seg-item");
+          for (let i = 0; i < items.length; i++) {
+            items[i].classList.toggle(
+              "is-active",
+              items[i].contains(el) || (items[i].querySelector("input") || {}).checked
+            );
+          }
         }
-      }
-      if (el.getAttribute("data-surface") === "1") {
-        renderCards();
-      } else if (state.configPid === pid) {
-        refreshConfigModal();
+        if (el.getAttribute("data-surface") === "1") {
+          renderCards({ skipLogFetch: true });
+        } else if (state.configPid === pid) {
+          refreshConfigModal();
+        }
       }
       return;
     }

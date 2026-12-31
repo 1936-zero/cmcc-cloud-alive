@@ -126,8 +126,11 @@
         err.code = "TIMEOUT";
         throw err;
       }
+      const detail = e && e.message ? String(e.message) : "";
+      try { console.warn("[cmcc-api NETWORK]", fetchOpts.method, path, detail); } catch (_) {}
       const err = new Error("网络异常，请稍后重试");
       err.code = "NETWORK";
+      err.causeMessage = detail;
       throw err;
     } finally {
       if (timer) clearTimeout(timer);
