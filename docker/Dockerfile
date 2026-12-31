@@ -1,43 +1,41 @@
-# cmcc-cloud-alive Docker image (J1 / J1FIX)
-# Build from repo root:
-#   docker build -f docker/Dockerfile -t cmcc-cloud-alive:local .
-#   docker compose -f docker/docker-compose.yml up -d --build
-#
-# Offline install: pre-vendored wheels in docker/wheels (cp311 manylinux).
-# No network required at `pip install` time (J1FIX).
-FROM python:3.11-slim
+# cmcc-cloud-alive slim multi-arch Docker image (python:3.12-alpine)
+# Shares base layer with ecloud-cmsszte-alive on small-flash routers (OpenWrt/ImmortalWrt) & fnOS.
+FROM python:3.12-alpine AS builder
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /src
+COPY pyproject.toml README.md ./
+COPY cmcc_cloud_alive ./cmcc_cloud_alive
+
+# musllinux wheels are used when available; build tools live only in builder stage
+RUN apk add --no-cache gcc musl-dev libffi-dev openssl-dev \
+    && pip install --prefix=/install ".[web]" \
+    && find /install -type d -name "__pycache__" -exec rm -rf {} + \
+    && find /install -type d -name "tests" -exec rm -rf {} +
+
+FROM python:3.12-alpine
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    TZ=Asia/Shanghai \
     HOME=/data \
     CMCC_ALIVE_HOME=/data \
     CMCC_WEBUI_HOST=0.0.0.0 \
     CMCC_WEBUI_PORT=8080
 
-# Non-root runtime user (uid 10001); compose may override to host uid
-RUN groupadd --system --gid 10001 cmcc \
-    && useradd --system --uid 10001 --gid cmcc --home-dir /data --shell /usr/sbin/nologin cmcc \
-    && mkdir -p /data /app \
-    && chown -R cmcc:cmcc /data
+# Non-root runtime user (uid 10001) + timezone & libffi runtime
+RUN apk add --no-cache tzdata libffi \
+    && addgroup -S -g 10001 cmcc \
+    && adduser -S -D -u 10001 -G cmcc -h /data -s /sbin/nologin cmcc \
+    && mkdir -p /data /app/docker \
+    && chown -R cmcc:cmcc /data /app
 
+COPY --from=builder /install /usr/local
 WORKDIR /app
-
-# Offline wheels (pre-downloaded on build host for py3.11/manylinux) + project
-COPY docker/wheels /tmp/wheels
-COPY pyproject.toml README.md ./
-COPY cmcc_cloud_alive ./cmcc_cloud_alive
-COPY docker/__init__.py docker/entrypoint.sh docker/webui_placeholder.py ./docker/
-
-# Prefer pre-vendored offline wheels on amd64; fall back to PyPI on arm64/multi-arch builds.
-RUN (pip install --no-index --find-links=/tmp/wheels --upgrade pip setuptools wheel \
-        && pip install --no-index --find-links=/tmp/wheels ".[web]") \
-    || (pip install --find-links=/tmp/wheels --upgrade pip setuptools wheel \
-        && pip install --find-links=/tmp/wheels ".[web]") \
-    && chmod +x /app/docker/entrypoint.sh \
-    && rm -rf /tmp/wheels \
-    && chown -R cmcc:cmcc /app
+COPY --chown=cmcc:cmcc docker/__init__.py docker/entrypoint.sh docker/webui_placeholder.py ./docker/
+RUN chmod +x /app/docker/entrypoint.sh
 
 USER cmcc
 WORKDIR /data
