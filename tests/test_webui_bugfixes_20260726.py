@@ -232,15 +232,34 @@ class TestRound3WebUIRegressions(unittest.TestCase):
             pid_a = r1.json()["profile"]["id"]
             pid_b = r2.json()["profile"]["id"]
 
-            rp = c.patch(f"/api/profiles/{pid_a}", json={"displayName": "DemoA-Renamed"})
+            rp = c.patch(
+                f"/api/profiles/{pid_a}",
+                json={
+                    "displayName": "DemoA-Renamed",
+                    "intervalMin": 15,
+                    "trafficSec": 90,
+                    "mode": "once",
+                },
+            )
             self.assertEqual(rp.status_code, 200)
             self.assertEqual(rp.json()["profile"]["displayName"], "DemoA-Renamed")
+            self.assertEqual(rp.json()["profile"]["intervalMin"], 15)
+            self.assertEqual(rp.json()["profile"]["trafficSec"], 90)
+            self.assertEqual(rp.json()["profile"]["mode"], "once")
+
+            # Invalid intervalMin must return 400
+            rbad = c.patch(f"/api/profiles/{pid_a}", json={"intervalMin": 0})
+            self.assertEqual(rbad.status_code, 400)
 
             rl = c.get("/api/profiles")
             self.assertEqual(rl.status_code, 200)
             by_id = {p["id"]: p for p in rl.json()["profiles"]}
             self.assertEqual(by_id[pid_a]["displayName"], "DemoA-Renamed")
+            self.assertEqual(by_id[pid_a]["intervalMin"], 15)
+            self.assertEqual(by_id[pid_a]["trafficSec"], 90)
+            self.assertEqual(by_id[pid_a]["mode"], "once")
             self.assertEqual(by_id[pid_b]["displayName"], "DemoB")
+            self.assertEqual(by_id[pid_b]["intervalMin"], 5)
 
     def test_static_frontend_round3_contracts_and_build_parity(self) -> None:
         static_dir = Path(__file__).resolve().parent.parent / "cmcc_cloud_alive" / "webui" / "static"

@@ -95,9 +95,9 @@
         lastOfficialProtocol: protocol,
         clientProfile: (p && p.clientProfile) || "linux",
         mode: mode,
-        intervalMin: 5,
-        trafficSec: 60,
-        durationSec: durationForMode(mode, 60),
+        intervalMin: (p && Number(p.intervalMin) >= 1 && Number(p.intervalMin) <= 1440) ? Number(p.intervalMin) : 5,
+        trafficSec: (p && Number(p.trafficSec) >= 5 && Number(p.trafficSec) <= 3600) ? Number(p.trafficSec) : 60,
+        durationSec: durationForMode(mode, (p && Number(p.trafficSec) >= 5) ? Number(p.trafficSec) : 60),
         userServiceId: (p && p.userServiceId) || "",
         desktopLabel: (p && p.desktopLabel) || "",
         spuCode: (p && (p.spuCode || p.spu_code)) || "",
@@ -113,16 +113,18 @@
         d.spuCode = p.spuCode || p.spu_code;
       }
       if (!d.clientProfile && p.clientProfile) d.clientProfile = p.clientProfile;
-      if (p.protocol) {
-        d.protocol = p.protocol;
-        d.lastOfficialProtocol = p.protocol;
-      } else if (job && job.protocol) {
-        d.protocol = job.protocol;
-        if (!d.lastOfficialProtocol) d.lastOfficialProtocol = job.protocol;
+      if (state.configPid !== pid) {
+        if (p.protocol) {
+          d.protocol = p.protocol;
+          d.lastOfficialProtocol = p.protocol;
+        } else if (job && job.protocol) {
+          d.protocol = job.protocol;
+          if (!d.lastOfficialProtocol) d.lastOfficialProtocol = job.protocol;
+        }
+        if (p.mode) d.mode = p.mode;
+        else if (job && job.mode) d.mode = job.mode;
       }
       if (!d.lastOfficialProtocol) d.lastOfficialProtocol = d.protocol || "ZTE";
-      if (p.mode) d.mode = p.mode;
-      else if (job && job.mode) d.mode = job.mode;
       // keep draft isSub unless profile explicitly changes it
       if (d.isSubAccount == null) d.isSubAccount = isSub;
       if (!d.loginMode) d.loginMode = loginMode;

@@ -1031,9 +1031,9 @@ function wireAccessGate() {
         lastOfficialProtocol: protocol,
         clientProfile: (p && p.clientProfile) || "linux",
         mode: mode,
-        intervalMin: 5,
-        trafficSec: 60,
-        durationSec: durationForMode(mode, 60),
+        intervalMin: (p && Number(p.intervalMin) >= 1 && Number(p.intervalMin) <= 1440) ? Number(p.intervalMin) : 5,
+        trafficSec: (p && Number(p.trafficSec) >= 5 && Number(p.trafficSec) <= 3600) ? Number(p.trafficSec) : 60,
+        durationSec: durationForMode(mode, (p && Number(p.trafficSec) >= 5) ? Number(p.trafficSec) : 60),
         userServiceId: (p && p.userServiceId) || "",
         desktopLabel: (p && p.desktopLabel) || "",
         spuCode: (p && (p.spuCode || p.spu_code)) || "",
@@ -1049,16 +1049,18 @@ function wireAccessGate() {
         d.spuCode = p.spuCode || p.spu_code;
       }
       if (!d.clientProfile && p.clientProfile) d.clientProfile = p.clientProfile;
-      if (p.protocol) {
-        d.protocol = p.protocol;
-        d.lastOfficialProtocol = p.protocol;
-      } else if (job && job.protocol) {
-        d.protocol = job.protocol;
-        if (!d.lastOfficialProtocol) d.lastOfficialProtocol = job.protocol;
+      if (state.configPid !== pid) {
+        if (p.protocol) {
+          d.protocol = p.protocol;
+          d.lastOfficialProtocol = p.protocol;
+        } else if (job && job.protocol) {
+          d.protocol = job.protocol;
+          if (!d.lastOfficialProtocol) d.lastOfficialProtocol = job.protocol;
+        }
+        if (p.mode) d.mode = p.mode;
+        else if (job && job.mode) d.mode = job.mode;
       }
       if (!d.lastOfficialProtocol) d.lastOfficialProtocol = d.protocol || "ZTE";
-      if (p.mode) d.mode = p.mode;
-      else if (job && job.mode) d.mode = job.mode;
       // keep draft isSub unless profile explicitly changes it
       if (d.isSubAccount == null) d.isSubAccount = isSub;
       if (!d.loginMode) d.loginMode = loginMode;
@@ -2150,9 +2152,15 @@ function wireAccessGate() {
     const toggleBtn = $("#btn-toggle-composer");
     const headBtn = $("#composer-collapse-btn");
     if (!sec) return;
-    const hasProfiles = (state.profiles || []).length > 0;
-    if (!state.composerUserToggled) {
-      state.composerCollapsed = hasProfiles;
+    const visibleProfiles = (state.profiles || []).filter(function (p) {
+      return p && !p.draft && p.draft !== true && p.draft !== 1 && p.draft !== "1";
+    });
+    const hasProfiles = visibleProfiles.length > 0;
+    if (!hasProfiles) {
+      state.composerUserToggled = false;
+      state.composerCollapsed = false;
+    } else if (!state.composerUserToggled) {
+      state.composerCollapsed = true;
     }
     sec.classList.toggle("is-collapsed", !!state.composerCollapsed);
     if (toggleBtn) {
@@ -2343,8 +2351,11 @@ function setComposerMsg(text, kind) {
       for (let i = 0; i < state.profiles.length; i++) {
         const p = state.profiles[i];
         const d = ensureDraft(p.id, p);
-        if (state.configPid !== p.id && p.displayName) {
-          d.displayName = p.displayName;
+        if (state.configPid !== p.id) {
+          if (p.displayName) d.displayName = p.displayName;
+          if (p.mode) d.mode = p.mode;
+          if (Number(p.intervalMin) >= 1 && Number(p.intervalMin) <= 1440) d.intervalMin = Number(p.intervalMin);
+          if (Number(p.trafficSec) >= 5 && Number(p.trafficSec) <= 3600) d.trafficSec = Number(p.trafficSec);
         }
       }
       if (forceExpandNone) {
@@ -2585,11 +2596,20 @@ function setComposerMsg(text, kind) {
           cancel.focus();
         } catch (_) { logCatch("catch", _); }
       }, 0);
+      const onKey = function (ev) {
+        if (ev.key === "Escape" || ev.key === "Esc") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          done(false);
+        }
+      };
       const done = function (v) {
         modal.classList.add("hidden");
         modal.setAttribute("aria-hidden", "true");
         ok.onclick = null;
         cancel.onclick = null;
+        modal.onclick = null;
+        document.removeEventListener("keydown", onKey, true);
         resolve(v);
       };
       ok.onclick = function () {
@@ -2598,57 +2618,113 @@ function setComposerMsg(text, kind) {
       cancel.onclick = function () {
         done(false);
       };
+      modal.onclick = function (ev) {
+        if (ev.target === modal) done(false);
+      };
+      document.addEventListener("keydown", onKey, true);
     });
   }
 
-  async function onSave(pid) {
-    // HARD_GATE#save-login: pull open modal fields first so edits immediately
-    // before clicking 保存配置 are always captured into draft.
+  function syncDraftFromOpenForm(pid) {
     const form =
       (state.configPid === pid && $("#config-modal-body")) ||
       $("#config-form") ||
       document.querySelector('.config-modal [data-pid="' + pid + '"]') ||
       document.querySelector('[data-id="' + pid + '"]');
-    if (form) {
-      const inputs = form.querySelectorAll("[data-key]");
-      for (let i = 0; i < inputs.length; i++) {
-        applyDraftFromEl(inputs[i]);
+    if (!form) return;
+    const d = ensureDraft(pid);
+    const inputs = form.querySelectorAll("input[data-key], select[data-key], textarea[data-key]");
+    for (let i = 0; i < inputs.length; i++) {
+      const el = inputs[i];
+      if ((el.type === "radio" || el.type === "checkbox") && !el.checked) continue;
+      applyDraftFromEl(el);
+    }
+    // Read ONLY currently active segment buttons (never overwrite with inactive buttons or fire extra PATCHes)
+    const activeSegs = form.querySelectorAll(".seg-btn.active[data-key]");
+    for (let i = 0; i < activeSegs.length; i++) {
+      const seg = activeSegs[i];
+      const key = seg.getAttribute("data-key");
+      const val = seg.getAttribute("data-val");
+      if (!key || val == null) continue;
+      if (key === "clientProfile") {
+        d.clientProfile = String(val || "linux").toLowerCase();
+      } else if (key === "protocol") {
+        d.protocol = val;
+        if (val) d.lastOfficialProtocol = val;
+      } else {
+        d[key] = val;
       }
     }
-    const d = ensureDraft(pid);
-    const p = state.profiles.find(function (x) {
-      return x.id === pid;
-    });
+  }
+
+  function buildProfilePatchBody(d, p) {
+    const patchBody = {};
     const nextDisplayName = String(d.displayName || "").trim();
     const prevDisplayName = String((p && p.displayName) || "").trim();
     const nextClient = String(d.clientProfile || (p && p.clientProfile) || "linux").trim().toLowerCase();
     const prevClient = String((p && p.clientProfile) || "linux").trim().toLowerCase();
     const nextProto = String(d.protocol || "").trim().toUpperCase();
     const prevProto = String((p && p.protocol) || "").trim().toUpperCase();
+    const nextMode = modeIsOnce(d.mode) ? "once" : "live";
+    const prevMode = modeIsOnce(p && p.mode) ? "once" : "live";
+    const nextIv = Number(d.intervalMin);
+    const prevIv = Number((p && p.intervalMin) || 5);
+    const nextTs = Number(d.trafficSec);
+    const prevTs = Number((p && p.trafficSec) || 60);
+
+    if (nextDisplayName && nextDisplayName !== prevDisplayName) {
+      patchBody.displayName = nextDisplayName;
+    }
+    if (nextClient && nextClient !== prevClient) {
+      patchBody.clientProfile = nextClient;
+    }
+    if (nextProto && (nextProto === "ZTE" || nextProto === "SCG") && nextProto !== prevProto) {
+      patchBody.protocol = nextProto;
+    }
+    if (nextMode !== prevMode) {
+      patchBody.mode = nextMode;
+    }
+    if (!Number.isFinite(nextIv) || nextIv < 1 || nextIv > 1440) {
+      throw new Error("保活间隔需在 1 ~ 1440 分钟之间");
+    }
+    if (Math.round(nextIv) !== prevIv) {
+      patchBody.intervalMin = Math.round(nextIv);
+    }
+    if (!Number.isFinite(nextTs) || nextTs < 5 || nextTs > 3600) {
+      throw new Error("单次流量持续需在 5 ~ 3600 秒之间");
+    }
+    if (Math.round(nextTs) !== prevTs) {
+      patchBody.trafficSec = Math.round(nextTs);
+    }
+    return patchBody;
+  }
+
+  async function onSave(pid) {
+    // HARD_GATE#save-login: pull open modal fields first so edits immediately
+    // before clicking 保存配置 are always captured into draft.
+    syncDraftFromOpenForm(pid);
+    const d = ensureDraft(pid);
+    const p = state.profiles.find(function (x) {
+      return x.id === pid;
+    });
+    if (state.busy[pid]) return;
 
     state.busy[pid] = true;
     renderCards({ skipLogFetch: true });
     try {
-      // Persist UI metadata (displayName / clientProfile / protocol) via PATCH
-      // without triggering cloud /login when password is empty.
-      const patchBody = {};
-      if (nextDisplayName && nextDisplayName !== prevDisplayName) {
-        patchBody.displayName = nextDisplayName;
-      }
-      if (nextClient && nextClient !== prevClient) {
-        patchBody.clientProfile = nextClient;
-      }
-      if (nextProto && (nextProto === "ZTE" || nextProto === "SCG") && nextProto !== prevProto) {
-        patchBody.protocol = nextProto;
-      }
+      // Persist UI metadata via PATCH without triggering cloud /login when password is empty.
+      const patchBody = buildProfilePatchBody(d, p);
       if (Object.keys(patchBody).length > 0) {
         const patched = await api("/api/profiles/" + encodeURIComponent(pid), {
           method: "PATCH",
           body: patchBody,
           timeoutMs: 15000,
         });
-        if (patched && patched.profile && patched.profile.displayName) {
-          d.displayName = patched.profile.displayName;
+        if (patched && patched.profile) {
+          if (patched.profile.displayName) d.displayName = patched.profile.displayName;
+          if (patched.profile.intervalMin) d.intervalMin = Number(patched.profile.intervalMin);
+          if (patched.profile.trafficSec) d.trafficSec = Number(patched.profile.trafficSec);
+          if (patched.profile.mode) d.mode = patched.profile.mode;
         }
       }
       // gate6: only POST /login when password present (username-only must not force re-auth)
@@ -2707,6 +2783,7 @@ function setComposerMsg(text, kind) {
   }
 
   async function onStart(pid) {
+    syncDraftFromOpenForm(pid);
     const d = ensureDraft(pid);
     const p = state.profiles.find(function (x) {
       return x.id === pid;
@@ -2715,13 +2792,23 @@ function setComposerMsg(text, kind) {
       const msg = "请先选择云桌面";
       state.cardMsg[pid] = msg;
       toast(msg, true);
-      renderCards();
+      renderCards({ skipLogFetch: true });
       return;
     }
+    if (state.busy[pid]) return;
     state.busy[pid] = true;
     state.cardMsg[pid] = "";
-    renderCards();
+    renderCards({ skipLogFetch: true });
     try {
+      // Persist any edited metadata (displayName/interval/mode/client/protocol) before starting
+      const patchBody = buildProfilePatchBody(d, p);
+      if (Object.keys(patchBody).length > 0) {
+        await api("/api/profiles/" + encodeURIComponent(pid), {
+          method: "PATCH",
+          body: patchBody,
+          timeoutMs: 15000,
+        });
+      }
       // gate6: only POST /login when password is present (avoid "username only" → 401 AUTH_FAILED)
       // HARD_GATE#ye4: pass mode/isSubAccount so sub-account re-login uses sub_password_login
       if (d.password) {
@@ -2801,7 +2888,7 @@ function setComposerMsg(text, kind) {
       toast(modeIsOnce(mode) ? "已启动单轮保活" : "已开始保活");
       pushGlobal(
         "[" +
-          ((p && p.displayName) || pid) +
+          (d.displayName || (p && p.displayName) || pid) +
           "] 开始保活 · " +
           protocolLabel(d.protocol) +
           " · " +
@@ -2818,10 +2905,10 @@ function setComposerMsg(text, kind) {
       state.cardMsg[pid] = msg;
       toast(msg, true);
       pushGlobal("[" + pid + "] 启动失败: " + msg, "error");
-      renderCards();
+      renderCards({ skipLogFetch: true });
     } finally {
       state.busy[pid] = false;
-      renderCards();
+      renderCards({ skipLogFetch: true });
     }
   }
 
@@ -3632,6 +3719,7 @@ function setComposerMsg(text, kind) {
           modeLabel(mode)
       );
       clearComposer();
+      state.statusFilter = "all";
       await loadProfiles();
       await loadLogs(pid);
     } catch (e) {

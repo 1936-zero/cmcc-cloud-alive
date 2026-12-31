@@ -385,9 +385,15 @@
     const toggleBtn = $("#btn-toggle-composer");
     const headBtn = $("#composer-collapse-btn");
     if (!sec) return;
-    const hasProfiles = (state.profiles || []).length > 0;
-    if (!state.composerUserToggled) {
-      state.composerCollapsed = hasProfiles;
+    const visibleProfiles = (state.profiles || []).filter(function (p) {
+      return p && !p.draft && p.draft !== true && p.draft !== 1 && p.draft !== "1";
+    });
+    const hasProfiles = visibleProfiles.length > 0;
+    if (!hasProfiles) {
+      state.composerUserToggled = false;
+      state.composerCollapsed = false;
+    } else if (!state.composerUserToggled) {
+      state.composerCollapsed = true;
     }
     sec.classList.toggle("is-collapsed", !!state.composerCollapsed);
     if (toggleBtn) {

@@ -48,8 +48,11 @@
       for (let i = 0; i < state.profiles.length; i++) {
         const p = state.profiles[i];
         const d = ensureDraft(p.id, p);
-        if (state.configPid !== p.id && p.displayName) {
-          d.displayName = p.displayName;
+        if (state.configPid !== p.id) {
+          if (p.displayName) d.displayName = p.displayName;
+          if (p.mode) d.mode = p.mode;
+          if (Number(p.intervalMin) >= 1 && Number(p.intervalMin) <= 1440) d.intervalMin = Number(p.intervalMin);
+          if (Number(p.trafficSec) >= 5 && Number(p.trafficSec) <= 3600) d.trafficSec = Number(p.trafficSec);
         }
       }
       if (forceExpandNone) {

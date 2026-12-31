@@ -30,10 +30,11 @@ COPY pyproject.toml README.md ./
 COPY cmcc_cloud_alive ./cmcc_cloud_alive
 COPY docker/__init__.py docker/entrypoint.sh docker/webui_placeholder.py ./docker/
 
-# Non-editable install (J1FIX option C): avoids hatchling/editables extras.
-# setuptools backend builds from local tree using only --find-links wheels.
-RUN pip install --no-index --find-links=/tmp/wheels --upgrade pip setuptools wheel \
-    && pip install --no-index --find-links=/tmp/wheels ".[web]" \
+# Prefer pre-vendored offline wheels on amd64; fall back to PyPI on arm64/multi-arch builds.
+RUN (pip install --no-index --find-links=/tmp/wheels --upgrade pip setuptools wheel \
+        && pip install --no-index --find-links=/tmp/wheels ".[web]") \
+    || (pip install --find-links=/tmp/wheels --upgrade pip setuptools wheel \
+        && pip install --find-links=/tmp/wheels ".[web]") \
     && chmod +x /app/docker/entrypoint.sh \
     && rm -rf /tmp/wheels \
     && chown -R cmcc:cmcc /app

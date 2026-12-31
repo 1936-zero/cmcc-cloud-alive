@@ -258,6 +258,9 @@ def _public_profile(profile_id: str, state: Dict[str, Any], path: Path) -> Dict[
         "isSubAccount": bool(state.get("isSubAccount")),
         "loginMode": state.get("loginMode") or ("sub" if state.get("isSubAccount") else "main"),
         "clientProfile": _normalize_client_profile(state.get("clientProfile"), default="linux"),
+        "mode": ("once" if str(state.get("mode") or "").strip().lower() == "once" else "live"),
+        "intervalMin": int(state.get("intervalMin")) if isinstance(state.get("intervalMin"), (int, float)) and 1 <= int(state.get("intervalMin")) <= 1440 else 5,
+        "trafficSec": int(state.get("trafficSec")) if isinstance(state.get("trafficSec"), (int, float)) and 5 <= int(state.get("trafficSec")) <= 3600 else 60,
         "draft": bool(state.get("draft")),
         "jobStatus": job_status,
         "jobId": st.get("jobId"),
@@ -528,6 +531,33 @@ async def profiles_patch(request: Request) -> JSONResponse:
             if proto in ("ZTE", "SCG") and state.get("protocol") != proto:
                 state["protocol"] = proto
                 changed = True
+    if "mode" in body and body.get("mode") is not None:
+        m = str(body.get("mode") or "").strip().lower()
+        if m not in ("live", "once"):
+            return api_error("VALIDATION", "mode must be live|once")
+        if state.get("mode") != m:
+            state["mode"] = m
+            changed = True
+    if "intervalMin" in body and body.get("intervalMin") is not None:
+        try:
+            iv = int(body.get("intervalMin"))
+        except (TypeError, ValueError):
+            return api_error("VALIDATION", "intervalMin must be an integer between 1 and 1440")
+        if iv < 1 or iv > 1440:
+            return api_error("VALIDATION", "intervalMin must be between 1 and 1440")
+        if state.get("intervalMin") != iv:
+            state["intervalMin"] = iv
+            changed = True
+    if "trafficSec" in body and body.get("trafficSec") is not None:
+        try:
+            ts = int(body.get("trafficSec"))
+        except (TypeError, ValueError):
+            return api_error("VALIDATION", "trafficSec must be an integer between 5 and 3600")
+        if ts < 5 or ts > 3600:
+            return api_error("VALIDATION", "trafficSec must be between 5 and 3600")
+        if state.get("trafficSec") != ts:
+            state["trafficSec"] = ts
+            changed = True
     if not changed and "clientProfile" not in body:
         return api_error("VALIDATION", "no supported fields to patch", 400)
     state["updatedAt"] = _now_iso()
