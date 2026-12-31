@@ -5613,8 +5613,74 @@ html body article.card .card-summary strong,
   white-space: nowrap !important;
   flex-shrink: 0 !important;
 }
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+@media (max-width: 720px) {
+  html,
+  body,
+  .app,
+  .main,
+  #composer,
+  #composer .composer-body,
+  #composer .composer-block-desktops,
+  #composer .composer-desk-panel,
+  #c-desktop {
+    max-width: 100% !important;
+    min-width: 0 !important;
+    overflow-x: clip !important;
+    box-sizing: border-box !important;
+  }
+  #c-desktop .desk-table-wrap,
+  .composer-block-desktops .desk-table-wrap,
+  .desk-table-wrap,
+  #c-desk-wrap {
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    box-sizing: border-box !important;
+  }
+  html body #c-desktop .desk-table,
+  html body .desk-table,
+  .composer-desk-panel .desk-table,
+  #c-desk-table {
+    min-width: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    table-layout: fixed !important;
+    font-size: 12px !important;
+  }
+  html body #c-desktop .desk-table thead th,
+  html body #c-desktop .desk-table tbody td,
+  html body .desk-table thead th,
+  html body .desk-table tbody td {
+    padding: 8px 4px !important;
+  }
+  html body #c-desktop .desk-table .desk-empty,
+  html body .desk-table .desk-empty {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    white-space: normal !important;
+  }
+}
 @media (max-width: 640px) {
   .topbar {
     position: static !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+  }
+  .topbar .top-actions {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  .topbar .top-actions > .btn {
+    width: 100% !important;
+    min-width: 0 !important;
+    margin: 0 !important;
   }
 }
