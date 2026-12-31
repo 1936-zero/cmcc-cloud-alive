@@ -1001,10 +1001,23 @@
       setComposerMsg("请填写密码", "error");
       return;
     }
+    if (!Number.isFinite(Number(c.intervalMin)) || Number(c.intervalMin) < 1 || Number(c.intervalMin) > 1440) {
+      setComposerMsg("保活间隔需在 1 ~ 1440 分钟之间", "error");
+      toast("保活间隔需在 1 ~ 1440 分钟之间", true);
+      return;
+    }
+    if (!Number.isFinite(Number(c.trafficSec)) || Number(c.trafficSec) < 5 || Number(c.trafficSec) > 3600) {
+      setComposerMsg("单次流量持续需在 5 ~ 3600 秒之间", "error");
+      toast("单次流量持续需在 5 ~ 3600 秒之间", true);
+      return;
+    }
     const btn = $("#c-submit");
     const loginBtn = $("#c-login");
+    const loginSubBtn = $("#c-login-sub");
+    if (btn && btn.disabled) return;
     if (btn) btn.disabled = true;
     if (loginBtn) loginBtn.disabled = true;
+    if (loginSubBtn) loginSubBtn.disabled = true;
     setComposerMsg("正在保存并启动保活…");
     try {
       let pid = state.composer.profileId || "";
@@ -1018,6 +1031,9 @@
             password: c.password,
             clientProfile: c.clientProfile || "linux",
             protocol: resolveUserProtocol(c.protocol),
+            mode: modeIsOnce(c.mode) ? "once" : "live",
+            intervalMin: Math.round(Number(c.intervalMin)),
+            trafficSec: Math.round(Number(c.trafficSec)),
           },
         });
         const p = created && created.profile;
@@ -1032,7 +1048,7 @@
         setComposerDesktopLock(true);
         try {
           const deskData = await api(
-            "/api/profiles/" + encodeURIComponent(pid) + "/desktops"
+            "/api/profiles/" + encodeURIComponent(pid) + "/desktops?refresh=1"
           );
           const list =
             (deskData &&
@@ -1157,6 +1173,7 @@
     } finally {
       if (btn) btn.disabled = false;
       if (loginBtn) loginBtn.disabled = false;
+      if (loginSubBtn) loginSubBtn.disabled = false;
     }
   }
 

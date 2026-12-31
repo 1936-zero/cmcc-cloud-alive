@@ -191,6 +191,8 @@
   );
 
   function startPolling() {
+    if (state._pollingStarted) return;
+    state._pollingStarted = true;
     // HARD_GATE#831: profile/status poll 4s; card logs poll 6s (HARD_GATE#852)
     // Efficiency: pause background polling when tab/phone is hidden, guard overlaps,
     // parallelize jobs + profiles fetches, and immediately resync when tab becomes visible.

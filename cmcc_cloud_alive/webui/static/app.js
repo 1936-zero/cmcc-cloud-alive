@@ -348,9 +348,21 @@
     if (el) el.textContent = msg || "";
   }
 
+  function resetTokenModalVisibility() {
+    const curIn = $("#token-modal-current");
+    const newIn = $("#token-modal-new");
+    const shC = $("#token-modal-show-current");
+    const shN = $("#token-modal-show-new");
+    if (curIn) curIn.type = "password";
+    if (newIn) newIn.type = "password";
+    if (shC) { shC.textContent = "显示"; shC.setAttribute("aria-pressed", "false"); }
+    if (shN) { shN.textContent = "显示"; shN.setAttribute("aria-pressed", "false"); }
+  }
+
   function hideTokenModal() {
     const m = $("#token-modal");
     if (!m) return;
+    resetTokenModalVisibility();
     m.classList.add("hidden");
     m.hidden = true;
     m.setAttribute("aria-hidden", "true");
@@ -364,6 +376,7 @@
       toast("令牌管理面板未加载，请刷新页面", true);
       return;
     }
+    resetTokenModalVisibility();
     m.classList.remove("hidden");
     m.hidden = false;
     m.setAttribute("aria-hidden", "false");
@@ -409,6 +422,8 @@
 
   async function tokenModalSubmit(mode) {
     setTokenModalErr("");
+    const activeBtn = mode === "enable" ? $("#token-modal-enable") : $("#token-modal-change");
+    if (activeBtn && activeBtn.disabled) return;
     const curIn = $("#token-modal-current");
     const newIn = $("#token-modal-new");
     const cur = ((curIn && curIn.value) || getToken() || "").trim();
@@ -440,6 +455,7 @@
         return;
       }
     }
+    if (activeBtn) activeBtn.disabled = true;
     try {
       await api("/api/auth/change", {
         method: "POST",
@@ -449,6 +465,7 @@
           newToken: writeToken,
           token: writeToken,
         }),
+        timeoutMs: 15000,
       });
       setToken(writeToken);
       state.tokenRequired = true;
@@ -464,6 +481,11 @@
       await refreshAuthStatus();
     } catch (e) {
       setTokenModalErr(humanError(e, mode === "enable" ? "启用密钥失败" : "修改密钥失败"));
+    } finally {
+      if (activeBtn) {
+        const nowAuthOn = !!(state.authEnabled || state.tokenRequired);
+        activeBtn.disabled = mode === "enable" ? nowAuthOn : false;
+      }
     }
   }
 
@@ -479,11 +501,17 @@
 
   async function tokenModalDisable() {
     setTokenModalErr("");
+    const disBtn = $("#token-modal-disable");
+    if (disBtn && disBtn.disabled) return;
     const curIn = $("#token-modal-current");
     const cur = ((curIn && curIn.value) || getToken() || "").trim();
-    if (!window.confirm("确认关闭服务器访问鉴权？关闭后任何人可打开控制台。")) {
+    const ok = typeof confirmModal === "function"
+      ? await confirmModal("关闭鉴权", "确认关闭服务器访问鉴权？关闭后任何人可打开控制台。", "确认关闭")
+      : window.confirm("确认关闭服务器访问鉴权？关闭后任何人可打开控制台。");
+    if (!ok) {
       return;
     }
+    if (disBtn) disBtn.disabled = true;
     try {
       await api("/api/auth/disable", {
         method: "POST",
@@ -492,6 +520,7 @@
           oldToken: cur || undefined,
           token: cur || undefined,
         }),
+        timeoutMs: 15000,
       });
       setToken("");
       state.tokenRequired = false;
@@ -509,6 +538,8 @@
       } catch (_) { logCatch("catch", _); }
     } catch (e) {
       setTokenModalErr(humanError(e, "关闭鉴权失败"));
+    } finally {
+      if (disBtn) disBtn.disabled = false;
     }
   }
 
@@ -3592,10 +3623,23 @@ function setComposerMsg(text, kind) {
       setComposerMsg("请填写密码", "error");
       return;
     }
+    if (!Number.isFinite(Number(c.intervalMin)) || Number(c.intervalMin) < 1 || Number(c.intervalMin) > 1440) {
+      setComposerMsg("保活间隔需在 1 ~ 1440 分钟之间", "error");
+      toast("保活间隔需在 1 ~ 1440 分钟之间", true);
+      return;
+    }
+    if (!Number.isFinite(Number(c.trafficSec)) || Number(c.trafficSec) < 5 || Number(c.trafficSec) > 3600) {
+      setComposerMsg("单次流量持续需在 5 ~ 3600 秒之间", "error");
+      toast("单次流量持续需在 5 ~ 3600 秒之间", true);
+      return;
+    }
     const btn = $("#c-submit");
     const loginBtn = $("#c-login");
+    const loginSubBtn = $("#c-login-sub");
+    if (btn && btn.disabled) return;
     if (btn) btn.disabled = true;
     if (loginBtn) loginBtn.disabled = true;
+    if (loginSubBtn) loginSubBtn.disabled = true;
     setComposerMsg("正在保存并启动保活…");
     try {
       let pid = state.composer.profileId || "";
@@ -3609,6 +3653,9 @@ function setComposerMsg(text, kind) {
             password: c.password,
             clientProfile: c.clientProfile || "linux",
             protocol: resolveUserProtocol(c.protocol),
+            mode: modeIsOnce(c.mode) ? "once" : "live",
+            intervalMin: Math.round(Number(c.intervalMin)),
+            trafficSec: Math.round(Number(c.trafficSec)),
           },
         });
         const p = created && created.profile;
@@ -3623,7 +3670,7 @@ function setComposerMsg(text, kind) {
         setComposerDesktopLock(true);
         try {
           const deskData = await api(
-            "/api/profiles/" + encodeURIComponent(pid) + "/desktops"
+            "/api/profiles/" + encodeURIComponent(pid) + "/desktops?refresh=1"
           );
           const list =
             (deskData &&
@@ -3748,6 +3795,7 @@ function setComposerMsg(text, kind) {
     } finally {
       if (btn) btn.disabled = false;
       if (loginBtn) loginBtn.disabled = false;
+      if (loginSubBtn) loginSubBtn.disabled = false;
     }
   }
 
@@ -4201,6 +4249,8 @@ function setComposerMsg(text, kind) {
   );
 
   function startPolling() {
+    if (state._pollingStarted) return;
+    state._pollingStarted = true;
     // HARD_GATE#831: profile/status poll 4s; card logs poll 6s (HARD_GATE#852)
     // Efficiency: pause background polling when tab/phone is hidden, guard overlaps,
     // parallelize jobs + profiles fetches, and immediately resync when tab becomes visible.

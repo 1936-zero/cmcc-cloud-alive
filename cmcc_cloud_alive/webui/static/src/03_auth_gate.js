@@ -194,9 +194,21 @@
     if (el) el.textContent = msg || "";
   }
 
+  function resetTokenModalVisibility() {
+    const curIn = $("#token-modal-current");
+    const newIn = $("#token-modal-new");
+    const shC = $("#token-modal-show-current");
+    const shN = $("#token-modal-show-new");
+    if (curIn) curIn.type = "password";
+    if (newIn) newIn.type = "password";
+    if (shC) { shC.textContent = "显示"; shC.setAttribute("aria-pressed", "false"); }
+    if (shN) { shN.textContent = "显示"; shN.setAttribute("aria-pressed", "false"); }
+  }
+
   function hideTokenModal() {
     const m = $("#token-modal");
     if (!m) return;
+    resetTokenModalVisibility();
     m.classList.add("hidden");
     m.hidden = true;
     m.setAttribute("aria-hidden", "true");
@@ -210,6 +222,7 @@
       toast("令牌管理面板未加载，请刷新页面", true);
       return;
     }
+    resetTokenModalVisibility();
     m.classList.remove("hidden");
     m.hidden = false;
     m.setAttribute("aria-hidden", "false");
@@ -255,6 +268,8 @@
 
   async function tokenModalSubmit(mode) {
     setTokenModalErr("");
+    const activeBtn = mode === "enable" ? $("#token-modal-enable") : $("#token-modal-change");
+    if (activeBtn && activeBtn.disabled) return;
     const curIn = $("#token-modal-current");
     const newIn = $("#token-modal-new");
     const cur = ((curIn && curIn.value) || getToken() || "").trim();
@@ -286,6 +301,7 @@
         return;
       }
     }
+    if (activeBtn) activeBtn.disabled = true;
     try {
       await api("/api/auth/change", {
         method: "POST",
@@ -295,6 +311,7 @@
           newToken: writeToken,
           token: writeToken,
         }),
+        timeoutMs: 15000,
       });
       setToken(writeToken);
       state.tokenRequired = true;
@@ -310,6 +327,11 @@
       await refreshAuthStatus();
     } catch (e) {
       setTokenModalErr(humanError(e, mode === "enable" ? "启用密钥失败" : "修改密钥失败"));
+    } finally {
+      if (activeBtn) {
+        const nowAuthOn = !!(state.authEnabled || state.tokenRequired);
+        activeBtn.disabled = mode === "enable" ? nowAuthOn : false;
+      }
     }
   }
 
@@ -325,11 +347,17 @@
 
   async function tokenModalDisable() {
     setTokenModalErr("");
+    const disBtn = $("#token-modal-disable");
+    if (disBtn && disBtn.disabled) return;
     const curIn = $("#token-modal-current");
     const cur = ((curIn && curIn.value) || getToken() || "").trim();
-    if (!window.confirm("确认关闭服务器访问鉴权？关闭后任何人可打开控制台。")) {
+    const ok = typeof confirmModal === "function"
+      ? await confirmModal("关闭鉴权", "确认关闭服务器访问鉴权？关闭后任何人可打开控制台。", "确认关闭")
+      : window.confirm("确认关闭服务器访问鉴权？关闭后任何人可打开控制台。");
+    if (!ok) {
       return;
     }
+    if (disBtn) disBtn.disabled = true;
     try {
       await api("/api/auth/disable", {
         method: "POST",
@@ -338,6 +366,7 @@
           oldToken: cur || undefined,
           token: cur || undefined,
         }),
+        timeoutMs: 15000,
       });
       setToken("");
       state.tokenRequired = false;
@@ -355,6 +384,8 @@
       } catch (_) { logCatch("catch", _); }
     } catch (e) {
       setTokenModalErr(humanError(e, "关闭鉴权失败"));
+    } finally {
+      if (disBtn) disBtn.disabled = false;
     }
   }
 
