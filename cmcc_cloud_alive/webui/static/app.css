@@ -10,10 +10,10 @@
   --text: #18181b;
   --text-dim: #79716b;
   --text-soft: #a8a29e;
-  --accent: #625fff;
-  --accent-2: #8d54ff;
-  --accent-soft: rgba(98, 95, 255, 0.10);
-  --accent-ring: rgba(98, 95, 255, 0.22);
+  --accent: #18181b;
+  --accent-2: #3f3f46;
+  --accent-soft: rgba(24, 24, 27, 0.08);
+  --accent-ring: rgba(24, 24, 27, 0.20);
   --danger: #e40014;
   --warn: #c2410c;
   --idle: #a8a29e;
@@ -401,27 +401,27 @@ img.brand-mark {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: #ffffff;
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(98, 95, 255, 0.25);
+  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.18);
 }
 
 .btn-primary:hover:not(:disabled) {
-  filter: brightness(1.04);
-  background: #5551f0;
-  border-color: #5551f0;
+  filter: none;
+  background: #27272a;
+  border-color: #27272a;
 }
 
 .btn-secondary {
-  background: var(--accent-soft, rgba(98, 95, 255, 0.10));
-  border-color: rgba(98, 95, 255, 0.42);
-  color: var(--text, #1f2430);
+  background: var(--accent-soft, rgba(24, 24, 27, 0.07));
+  border-color: rgba(24, 24, 27, 0.24);
+  color: var(--text, #18181b);
   font-weight: 600;
 }
 .btn-secondary:hover:not(:disabled) {
-  background: rgba(98, 95, 255, 0.16);
-  border-color: rgba(98, 95, 255, 0.62);
-  color: var(--text, #1f2430);
+  background: rgba(24, 24, 27, 0.13);
+  border-color: rgba(24, 24, 27, 0.42);
+  color: var(--text, #18181b);
   filter: none;
 }
 
@@ -5880,28 +5880,28 @@ html body .card .card-actions > .btn {
   }
 }
 
-/* 4. Complete Dark Mode (html[data-theme="dark"]) */
+/* 4. Complete Dark Mode — Monochrome Ink (html[data-theme="dark"]) */
 html[data-theme="dark"] {
-  --bg: #0f1117;
-  --bg-page: #0c0e14;
-  --bg-elev: #171a23;
-  --bg-elev-2: #1d212d;
-  --bg-soft: #222736;
-  --border: #2a3040;
-  --border-strong: #3a4256;
-  --text: #eef2f8;
-  --text-dim: #9aa4b8;
-  --text-soft: #6f7a90;
-  --accent: #7c7aff;
-  --accent-2: #9b7bff;
-  --accent-soft: rgba(124, 122, 255, 0.16);
-  --accent-ring: rgba(124, 122, 255, 0.34);
+  --bg: #0f1012;
+  --bg-page: #0b0c0e;
+  --bg-elev: #15171b;
+  --bg-elev-2: #1c1f25;
+  --bg-soft: #242830;
+  --border: #2a2e37;
+  --border-strong: #3b404c;
+  --text: #f4f4f5;
+  --text-dim: #a1a1aa;
+  --text-soft: #71717a;
+  --accent: #f4f4f5;
+  --accent-2: #d4d4d8;
+  --accent-soft: rgba(244, 244, 245, 0.11);
+  --accent-ring: rgba(244, 244, 245, 0.28);
   --danger: #ff6b72;
   --warn: #fb923c;
   --running: #34d399;
   --running-soft: #10b981;
-  --shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.48);
 }
 html[data-theme="dark"] body,
 html[data-theme="dark"] .app {
@@ -5909,7 +5909,7 @@ html[data-theme="dark"] .app {
   color: var(--text) !important;
 }
 html[data-theme="dark"] .topbar {
-  background: rgba(23, 26, 35, 0.92) !important;
+  background: rgba(21, 23, 27, 0.92) !important;
   border-bottom-color: var(--border) !important;
 }
 html[data-theme="dark"] .card,
@@ -5941,9 +5941,20 @@ html[data-theme="dark"] .log-panel-head > span {
 html[data-theme="dark"] input,
 html[data-theme="dark"] select,
 html[data-theme="dark"] textarea {
-  background: #12151d !important;
+  background: #101215 !important;
   border-color: var(--border-strong) !important;
   color: var(--text) !important;
+}
+html[data-theme="dark"] .btn-primary {
+  background: #f4f4f5 !important;
+  border-color: #f4f4f5 !important;
+  color: #111317 !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35) !important;
+}
+html[data-theme="dark"] .btn-primary:hover:not(:disabled) {
+  background: #ffffff !important;
+  border-color: #ffffff !important;
+  color: #09090b !important;
 }
 html[data-theme="dark"] .btn-ghost,
 html[data-theme="dark"] .btn-secondary,
@@ -5960,7 +5971,7 @@ html[data-theme="dark"] .stat {
 }
 html[data-theme="dark"] .stat.is-active {
   background: var(--accent-soft) !important;
-  border-color: var(--accent) !important;
+  border-color: rgba(244, 244, 245, 0.55) !important;
   color: var(--text) !important;
 }
 html[data-theme="dark"] .stat.stat-run {
@@ -5975,8 +5986,8 @@ html[data-theme="dark"] .seg-btn {
   color: var(--text-dim) !important;
 }
 html[data-theme="dark"] .seg-btn.active {
-  background: var(--accent) !important;
-  color: #ffffff !important;
+  background: #f4f4f5 !important;
+  color: #111317 !important;
 }
 html[data-theme="dark"] .toast {
   background: var(--bg-elev-2) !important;
@@ -6001,5 +6012,17 @@ html[data-theme="dark"] .card.status-running .status-badge {
   color: var(--running) !important;
 }
 html[data-theme="dark"] .modal {
-  background: rgba(5, 7, 12, 0.72) !important;
+  background: rgba(5, 7, 10, 0.74) !important;
+}
+/* Ensure zero stray purple shadows/tints on light mode too */
+.brand-mark,
+.access-gate-logo {
+  box-shadow: 0 1px 3px rgba(24, 24, 27, 0.14) !important;
+}
+.top-stats .stat.is-active {
+  border-color: rgba(24, 24, 27, 0.45) !important;
+  box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.12) !important;
+}
+.access-gate {
+  background-image: radial-gradient(900px 480px at 12% -6%, rgba(24, 24, 27, 0.05), transparent 55%) !important;
 }
