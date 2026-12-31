@@ -27,11 +27,17 @@
     opts = opts || {};
     const seq = ++state._profilesReqSeq;
     try {
-      if (!opts.skipJobs) {
-        await loadJobs(opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs, rethrow: !!opts.rethrow } : undefined);
-      }
       const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
-      const data = await api("/api/profiles", apiOpts);
+      let data;
+      if (!opts.skipJobs) {
+        const pair = await Promise.all([
+          loadJobs(opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs, rethrow: !!opts.rethrow } : { rethrow: !!opts.rethrow }),
+          api("/api/profiles", apiOpts),
+        ]);
+        data = pair[1];
+      } else {
+        data = await api("/api/profiles", apiOpts);
+      }
       if (!data || !Array.isArray(data.profiles)) {
         const err = new Error("账号列表响应格式异常");
         err.code = "INVALID_RESPONSE";
@@ -58,7 +64,9 @@
       if (forceExpandNone) {
         /* config modal pid kept independently */
       }
-      renderCards({ skipLogFetch: !!opts.skipLogFetch });
+      if (!opts.deferRender) {
+        renderCards({ skipLogFetch: !!opts.skipLogFetch });
+      }
       updateSyncStatus(true);
       return true;
     } catch (e) {

@@ -5683,4 +5683,25 @@ body {
     min-width: 0 !important;
     margin: 0 !important;
   }
+  input[type="text"],
+  input[type="password"],
+  input[type="number"],
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+button,
+.btn,
+.stat,
+.seg-btn,
+a {
+  touch-action: manipulation;
+}
+.log-box,
+#global-log,
+#log-full-body,
+.log-line {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }

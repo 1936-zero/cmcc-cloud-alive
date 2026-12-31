@@ -2330,11 +2330,17 @@ function setComposerMsg(text, kind) {
     opts = opts || {};
     const seq = ++state._profilesReqSeq;
     try {
-      if (!opts.skipJobs) {
-        await loadJobs(opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs, rethrow: !!opts.rethrow } : undefined);
-      }
       const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
-      const data = await api("/api/profiles", apiOpts);
+      let data;
+      if (!opts.skipJobs) {
+        const pair = await Promise.all([
+          loadJobs(opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs, rethrow: !!opts.rethrow } : { rethrow: !!opts.rethrow }),
+          api("/api/profiles", apiOpts),
+        ]);
+        data = pair[1];
+      } else {
+        data = await api("/api/profiles", apiOpts);
+      }
       if (!data || !Array.isArray(data.profiles)) {
         const err = new Error("账号列表响应格式异常");
         err.code = "INVALID_RESPONSE";
@@ -2361,7 +2367,9 @@ function setComposerMsg(text, kind) {
       if (forceExpandNone) {
         /* config modal pid kept independently */
       }
-      renderCards({ skipLogFetch: !!opts.skipLogFetch });
+      if (!opts.deferRender) {
+        renderCards({ skipLogFetch: !!opts.skipLogFetch });
+      }
       updateSyncStatus(true);
       return true;
     } catch (e) {
@@ -4185,12 +4193,21 @@ function setComposerMsg(text, kind) {
 
   function startPolling() {
     // HARD_GATE#831: profile/status poll 4s; card logs poll 6s (HARD_GATE#852)
-    setInterval(async function () {
-      if (state.topRefreshing) return;
+    // Efficiency: pause background polling when tab/phone is hidden, guard overlaps,
+    // parallelize jobs + profiles fetches, and immediately resync when tab becomes visible.
+    let profilesPollBusy = false;
+    let logsPollBusy = false;
+
+    async function pollProfilesTick() {
+      if (document.hidden || state.topRefreshing || profilesPollBusy) return;
+      profilesPollBusy = true;
       const seq = ++state._profilesReqSeq;
       try {
-        await loadJobs({ timeoutMs: 12000 });
-        const data = await api("/api/profiles", { timeoutMs: 12000 });
+        const pair = await Promise.all([
+          loadJobs({ timeoutMs: 12000 }).catch(function () { return null; }),
+          api("/api/profiles", { timeoutMs: 12000 }),
+        ]);
+        const data = pair[1];
         if (!data || !Array.isArray(data.profiles)) {
           return;
         }
@@ -4242,7 +4259,7 @@ function setComposerMsg(text, kind) {
             patchCardStatus(next[i].id);
           }
         } else if (needFull) {
-          renderCards();
+          renderCards({ skipLogFetch: true });
         } else {
           for (let i = 0; i < next.length; i++) {
             patchCardStatus(next[i].id);
@@ -4285,18 +4302,40 @@ function setComposerMsg(text, kind) {
             );
           }
         });
-      } catch (_) { logCatch("catch", _); }
-    }, 4000);
+      } catch (_) {
+        logCatch("catch", _);
+      } finally {
+        profilesPollBusy = false;
+      }
+    }
 
-    setInterval(async function () {
-      if (state.topRefreshing) return;
+    async function pollLogsTick() {
+      if (document.hidden || state.topRefreshing || logsPollBusy) return;
+      logsPollBusy = true;
       try {
         // HARD_GATE#855 / #852 / R2: 6s log poll — single batch + applyLogsToDom (fingerprint), never full-render
         const list = state.profiles || [];
         const ids = list.map(function (p) { return p.id; }).filter(Boolean);
         if (ids.length) await loadLogsBatch(ids, false, { timeoutMs: 12000 });
-      } catch (_) { logCatch("catch", _); }
-    }, 6000); /* HARD_GATE#856/#855/#852: card log poll 6s */
+      } catch (_) {
+        logCatch("catch", _);
+      } finally {
+        logsPollBusy = false;
+      }
+    }
+
+    setInterval(pollProfilesTick, 4000);
+    setInterval(pollLogsTick, 6000); /* HARD_GATE#856/#855/#852: card log poll 6s */
+
+    if (!window._cmccVisibilityBound) {
+      window._cmccVisibilityBound = true;
+      document.addEventListener("visibilitychange", function () {
+        if (!document.hidden && !state.topRefreshing) {
+          pollProfilesTick();
+          pollLogsTick();
+        }
+      });
+    }
   }
 
   function wireChrome() {
@@ -4315,14 +4354,19 @@ function setComposerMsg(text, kind) {
         }
         try {
           const reqOpts = { rethrow: true, silentError: true, timeoutMs: 15000 };
-          await loadJobs(reqOpts);
-          await loadProfiles(false, Object.assign({ skipJobs: true, skipLogFetch: true }, reqOpts));
+          // Fetch jobs + profiles + global logs in parallel to cut RTT latency on mobile 4G,
+          // then render once both jobsByProfile and profiles are updated.
+          await Promise.all([
+            loadJobs(reqOpts),
+            loadProfiles(false, Object.assign({ skipJobs: true, skipLogFetch: true, deferRender: true }, reqOpts)),
+            loadGlobalLogs(reqOpts),
+          ]);
+          renderCards({ skipLogFetch: true });
           const ids = state.profiles.map(function (p) { return p.id; });
           // HARD_GATE#R2: batch card logs (one request, no extra per-card GET)
           if (ids.length) {
             await loadLogsBatch(ids, false, reqOpts);
           }
-          await loadGlobalLogs(reqOpts);
           updateSyncStatus(true);
           toast("已刷新账号与日志");
           pushGlobal("整页刷新完成 · " + ids.length + " 个账号");
