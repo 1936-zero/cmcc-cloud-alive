@@ -415,6 +415,70 @@
       });
     }
 
+    // UX: theme toggle (light / dark, persisted in localStorage)
+    const themeBtn = $("#btn-theme");
+    function syncThemeBtn() {
+      if (!themeBtn) return;
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      themeBtn.textContent = isDark ? "浅色" : "深色";
+      themeBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
+      themeBtn.title = isDark ? "切换为浅色主题" : "切换为深色主题";
+    }
+    syncThemeBtn();
+    if (themeBtn) {
+      themeBtn.addEventListener("click", function () {
+        const nextDark = document.documentElement.getAttribute("data-theme") !== "dark";
+        if (nextDark) document.documentElement.setAttribute("data-theme", "dark");
+        else document.documentElement.removeAttribute("data-theme");
+        try { localStorage.setItem("cmcc_theme", nextDark ? "dark" : "light"); } catch (_) {}
+        syncThemeBtn();
+      });
+    }
+
+    function copyTextToClipboard(text) {
+      const clean = String(text || "").trim();
+      if (!clean || clean === "暂无日志") {
+        toast("当前没有可复制的日志");
+        return;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(clean).then(
+          function () { toast("已复制到剪贴板"); },
+          function () { fallbackCopy(clean); }
+        );
+      } else {
+        fallbackCopy(clean);
+      }
+      function fallbackCopy(s) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = s;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+          toast("已复制到剪贴板");
+        } catch (_) {
+          toast("复制失败，请手动选中复制", true);
+        }
+      }
+    }
+
+    $("#btn-copy-log") &&
+      $("#btn-copy-log").addEventListener("click", function () {
+        const text = (state.globalLog || []).map(function (x) {
+          return (shanghaiHms(x.at) || "") + " " + (x.line || "");
+        }).join("\n");
+        copyTextToClipboard(text);
+      });
+    $("#btn-copy-full-log") &&
+      $("#btn-copy-full-log").addEventListener("click", function () {
+        const body = $("#log-full-body");
+        copyTextToClipboard(body ? body.innerText : "");
+      });
+
     // UX: explicit expand button for global run log (mobile-friendly alternative to dblclick)
     $("#btn-expand-global-log") &&
       $("#btn-expand-global-log").addEventListener("click", function () {
@@ -495,50 +559,61 @@
       });
     });
 
+    async function refreshComposerDesktops(hitBtn) {
+      const pid = state.composer.profileId;
+      if (!pid) {
+        setComposerMsg("请先登录以加载官方云桌面列表", "error");
+        toast("请先登录账号", true);
+        return;
+      }
+      if (state.busy[pid] || (hitBtn && hitBtn.disabled)) return;
+      const origText = hitBtn ? (hitBtn.textContent || "刷新列表") : "刷新列表";
+      try {
+        state.busy[pid] = true;
+        setComposerMsg("正在刷新官方云桌面列表…");
+        if (hitBtn) {
+          hitBtn.disabled = true;
+          hitBtn.classList.add("is-loading");
+          hitBtn.textContent = "刷新中…";
+        }
+        const deskData = await api(
+          "/api/profiles/" + encodeURIComponent(pid) + "/desktops?refresh=1",
+          { timeoutMs: 20000 }
+        );
+        const list =
+          (deskData && (deskData.desktops || deskData.items || deskData.list)) ||
+          (Array.isArray(deskData) ? deskData : []) ||
+          [];
+        state.desktops[pid] = list;
+        fillComposerDesktopSelect(list, state.composer.userServiceId || "");
+        setComposerMsg(
+          list.length
+            ? "已刷新官方云桌面 " + list.length + " 台"
+            : "官方列表为空",
+          list.length ? "ok" : "warn"
+        );
+      } catch (err) {
+        const msg = humanError(err, "刷新云桌面失败");
+        setComposerMsg(msg, "error");
+        toast(msg, true);
+      } finally {
+        state.busy[pid] = false;
+        if (hitBtn && hitBtn.isConnected) {
+          hitBtn.disabled = false;
+          hitBtn.classList.remove("is-loading");
+          hitBtn.textContent = origText;
+        }
+        fillComposerDesktopSelect(
+          state.desktops[pid] || [],
+          state.composer.userServiceId || ""
+        );
+      }
+    }
+
     $("#c-desk-refresh") &&
       $("#c-desk-refresh").addEventListener("click", function (ev) {
         ev.preventDefault();
-        const fake = { target: ev.currentTarget, preventDefault: function () {} };
-        const box = $("#c-desktop");
-        if (box) {
-          // reuse same path as in-panel refresh by synthesizing event on box listener
-        }
-        const pid = state.composer.profileId;
-        if (!pid) {
-          setComposerMsg("请先登录以加载官方云桌面列表", "error");
-          return;
-        }
-        (async function () {
-          const hit = $("#c-desk-refresh");
-          try {
-            state.busy[pid] = true;
-            setComposerMsg("正在刷新官方云桌面列表…");
-            setComposerDeskRefreshEnabled(true);
-            const deskData = await api(
-              "/api/profiles/" + encodeURIComponent(pid) + "/desktops"
-            );
-            const list =
-              (deskData && (deskData.desktops || deskData.items || deskData.list)) ||
-              (Array.isArray(deskData) ? deskData : []) ||
-              [];
-            state.desktops[pid] = list;
-            fillComposerDesktopSelect(list, state.composer.userServiceId || "");
-            setComposerMsg(
-              list.length
-                ? "已刷新官方云桌面 " + list.length + " 台"
-                : "官方列表为空",
-              list.length ? "ok" : "warn"
-            );
-          } catch (err) {
-            setComposerMsg((err && err.message) || "刷新云桌面失败", "error");
-          } finally {
-            state.busy[pid] = false;
-            fillComposerDesktopSelect(
-              state.desktops[pid] || [],
-              state.composer.userServiceId || ""
-            );
-          }
-        })();
+        refreshComposerDesktops(ev.currentTarget);
       });
 
     $("#c-desktop") &&
@@ -562,52 +637,7 @@
           : null;
         if (!hit) return;
         ev.preventDefault();
-        const pid = state.composer.profileId;
-        if (!pid) {
-          setComposerMsg("请先登录以加载官方云桌面列表", "error");
-          return;
-        }
-        (async function () {
-          try {
-            state.busy[pid] = true;
-            setComposerMsg("正在刷新官方云桌面列表…");
-            if (hit) {
-              hit.disabled = true;
-              hit.classList.add("is-loading");
-              hit.textContent = "刷新中…";
-            }
-            const deskData = await api(
-              "/api/profiles/" + encodeURIComponent(pid) + "/desktops"
-            );
-            const list =
-              (deskData && (deskData.desktops || deskData.items || deskData.list)) ||
-              (Array.isArray(deskData) ? deskData : []) ||
-              [];
-            state.desktops[pid] = list;
-            fillComposerDesktopSelect(
-              list,
-              state.composer.userServiceId || ""
-            );
-            setComposerMsg(
-              list.length
-                ? "已刷新官方云桌面 " + list.length + " 台"
-                : "官方列表为空",
-              list.length ? "ok" : "warn"
-            );
-          } catch (err) {
-            setComposerMsg(
-              (err && err.message) || "刷新云桌面失败",
-              "error"
-            );
-          } finally {
-            state.busy[pid] = false;
-            // rebuild CTA if list still empty / restore label
-            fillComposerDesktopSelect(
-              state.desktops[pid] || [],
-              state.composer.userServiceId || ""
-            );
-          }
-        })();
+        refreshComposerDesktops(hit);
       });
 
     $("#c-desktop") &&

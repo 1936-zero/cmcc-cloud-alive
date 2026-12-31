@@ -5705,3 +5705,301 @@ a {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+
+/* ==================== R7 UI Polish + Dark Mode ==================== */
+/* 1. Compact adaptive card + card log box (no 32em / 260px empty gap on mobile/desktop) */
+html body #timeline,
+html body .timeline {
+  min-height: 0 !important;
+}
+html body #timeline article.card[data-id],
+html body #timeline article.card,
+html body #timeline .card,
+html body .timeline > .card {
+  min-height: 0 !important;
+  height: auto !important;
+  max-height: none !important;
+}
+html body #timeline .card .card-surface {
+  margin-top: 0 !important;
+  min-height: 0 !important;
+  height: auto !important;
+  flex: 0 0 auto !important;
+}
+html body #timeline .card .card-surface-dual,
+html body #timeline .card .card-surface-log-only,
+html body #timeline .card .card-surface .log-panel.card-log-expanded,
+html body .card .card-surface-log-only .log-panel {
+  min-height: 0 !important;
+  height: auto !important;
+  max-height: none !important;
+  flex: 0 0 auto !important;
+}
+html body #timeline .card .card-surface .log-panel.card-log-expanded .log-box.log-viewport,
+html body #timeline .card .card-surface .log-panel.card-log-expanded .log-box:empty,
+html body #timeline .card .card-surface .log-panel.card-log-expanded .log-box:has(.log-empty-fill),
+html body #timeline .card .card-surface .log-panel.card-log-expanded .log-box:has(.log-line-empty),
+html body #timeline .card .card-surface .log-panel .log-box.log-viewport,
+html body .card .log-panel .log-box,
+html body .card .log-panel .log-viewport,
+html body .card .card-surface-log-only .log-box,
+html body .card .card-surface-log-only .log-viewport {
+  flex: 0 0 auto !important;
+  min-height: 76px !important;
+  height: auto !important;
+  max-height: 144px !important;
+  padding: 8px 10px !important;
+}
+
+/* 2. Clean 2-button primary card action bar */
+html body .card .card-actions {
+  display: grid !important;
+  grid-template-columns: 1.35fr 1fr !important;
+  gap: 8px !important;
+  width: 100% !important;
+}
+html body .card .card-actions > .btn {
+  width: 100% !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  justify-content: center !important;
+}
+
+/* Log panel head mini buttons (刷新 / 清空 / 查看全部) */
+.log-panel-head {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+}
+.log-head-actions,
+.log-full-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.btn-log-mini {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.btn-log-mini:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.btn-log-mini-danger:hover:not(:disabled) {
+  border-color: rgba(228, 0, 20, 0.45);
+  color: var(--danger);
+}
+.btn-log-mini:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 3. Compact global log lines + level colors */
+#global-log .log-line,
+#log-full-body .log-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  line-height: 1.45;
+}
+#global-log .log-line time,
+#log-full-body .log-line time {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--text-soft);
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+#global-log .log-line span,
+#log-full-body .log-line span {
+  flex: 1;
+  min-width: 0;
+}
+.log-line.level-error,
+.log-line.error {
+  color: var(--danger);
+}
+.log-line.level-warn,
+.log-line.warn {
+  color: var(--warn);
+}
+.log-line.level-ok,
+.log-line.ok {
+  color: var(--running);
+}
+
+/* 5. Breathing status dot on running cards + visible compact mobile sync status */
+@keyframes cmccPulseDot {
+  0% { box-shadow: 0 0 0 0 rgba(0, 187, 127, 0.55); }
+  70% { box-shadow: 0 0 0 6px rgba(0, 187, 127, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(0, 187, 127, 0); }
+}
+.card.status-running .status-dot,
+.card.status-running .card-dot,
+.card.is-running .status-dot {
+  animation: cmccPulseDot 2s ease-out infinite;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.brand .sync-status {
+  margin-left: auto;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+@media (max-width: 640px) {
+  .brand {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .brand .sync-status {
+    display: inline-flex !important;
+  }
+  .topbar .top-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .topbar .top-actions > #btn-toggle-composer {
+    grid-column: 1 / -1 !important;
+  }
+}
+
+/* 4. Complete Dark Mode (html[data-theme="dark"]) */
+html[data-theme="dark"] {
+  --bg: #0f1117;
+  --bg-page: #0c0e14;
+  --bg-elev: #171a23;
+  --bg-elev-2: #1d212d;
+  --bg-soft: #222736;
+  --border: #2a3040;
+  --border-strong: #3a4256;
+  --text: #eef2f8;
+  --text-dim: #9aa4b8;
+  --text-soft: #6f7a90;
+  --accent: #7c7aff;
+  --accent-2: #9b7bff;
+  --accent-soft: rgba(124, 122, 255, 0.16);
+  --accent-ring: rgba(124, 122, 255, 0.34);
+  --danger: #ff6b72;
+  --warn: #fb923c;
+  --running: #34d399;
+  --running-soft: #10b981;
+  --shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+html[data-theme="dark"] body,
+html[data-theme="dark"] .app {
+  background: var(--bg-page) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] .topbar {
+  background: rgba(23, 26, 35, 0.92) !important;
+  border-bottom-color: var(--border) !important;
+}
+html[data-theme="dark"] .card,
+html[data-theme="dark"] .composer,
+html[data-theme="dark"] .global-log-panel,
+html[data-theme="dark"] .modal-card,
+html[data-theme="dark"] .access-gate-card,
+html[data-theme="dark"] .empty {
+  background: var(--bg-elev) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] .composer-block,
+html[data-theme="dark"] .log-panel,
+html[data-theme="dark"] .log-panel-head,
+html[data-theme="dark"] .log-box,
+html[data-theme="dark"] #global-log,
+html[data-theme="dark"] #log-full-body,
+html[data-theme="dark"] .desk-table thead th,
+html[data-theme="dark"] .desk-table-wrap,
+html[data-theme="dark"] .seg {
+  background: var(--bg-elev-2) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] .log-panel-head > span {
+  color: var(--text-dim) !important;
+}
+html[data-theme="dark"] input,
+html[data-theme="dark"] select,
+html[data-theme="dark"] textarea {
+  background: #12151d !important;
+  border-color: var(--border-strong) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] .btn-ghost,
+html[data-theme="dark"] .btn-secondary,
+html[data-theme="dark"] .btn-log-expand,
+html[data-theme="dark"] .btn-log-mini {
+  background: var(--bg-elev-2) !important;
+  border-color: var(--border-strong) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] .stat {
+  background: var(--bg-elev-2) !important;
+  border-color: var(--border) !important;
+  color: var(--text-dim) !important;
+}
+html[data-theme="dark"] .stat.is-active {
+  background: var(--accent-soft) !important;
+  border-color: var(--accent) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] .stat.stat-run {
+  color: var(--running) !important;
+  border-color: rgba(52, 211, 153, 0.35) !important;
+}
+html[data-theme="dark"] .stat.stat-err {
+  color: var(--danger) !important;
+  border-color: rgba(255, 107, 114, 0.35) !important;
+}
+html[data-theme="dark"] .seg-btn {
+  color: var(--text-dim) !important;
+}
+html[data-theme="dark"] .seg-btn.active {
+  background: var(--accent) !important;
+  color: #ffffff !important;
+}
+html[data-theme="dark"] .toast {
+  background: var(--bg-elev-2) !important;
+  border-color: var(--border-strong) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] .toast.error {
+  background: #2b161a !important;
+  border-color: rgba(255, 107, 114, 0.45) !important;
+  color: #fca5a5 !important;
+}
+html[data-theme="dark"] .card-badge,
+html[data-theme="dark"] .status-badge {
+  background: var(--bg-soft) !important;
+  border-color: var(--border-strong) !important;
+  color: var(--text-dim) !important;
+}
+html[data-theme="dark"] .card.status-running .card-badge,
+html[data-theme="dark"] .card.status-running .status-badge {
+  background: rgba(16, 185, 129, 0.16) !important;
+  border-color: rgba(52, 211, 153, 0.4) !important;
+  color: var(--running) !important;
+}
+html[data-theme="dark"] .modal {
+  background: rgba(5, 7, 12, 0.72) !important;
+}

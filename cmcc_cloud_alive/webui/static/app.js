@@ -1371,12 +1371,18 @@ function wireAccessGate() {
     }
     return slice
       .map(function (x) {
-        const t = shanghaiHms(x.at) || shanghaiHms(Date.now()) || "";
+        const fullT = shanghaiHms(x.at) || shanghaiHms(Date.now()) || "";
+        const shortT = fullT.length >= 19 ? fullT.slice(11, 19) : fullT;
+        const lvl = x.level || (/失败|错误|异常|error/i.test(x.line || "") ? "error" : (/成功|已同步|完成|就绪/.test(x.line || "") ? "ok" : "info"));
         return (
-          '<div class="log-line ' +
+          '<div class="log-line level-' +
+          esc(lvl) +
+          " " +
           esc(x.level || "") +
-          '"><time>' +
-          esc(t) +
+          '"><time title="' +
+          esc(fullT) +
+          '">' +
+          esc(shortT) +
           "</time><span>" +
           esc(x.line) +
           "</span></div>"
@@ -1896,25 +1902,27 @@ function wireAccessGate() {
           ">停止保活</button>"
         : '<button type="button" class="btn btn-primary" data-act="start" ' +
           (busy ? "disabled" : "") +
-          ">开始保活</button>") +
+          ">启动保活</button>") +
       '<button type="button" class="btn btn-ghost" data-act="config" ' +
       (busy ? "disabled" : "") +
       (open ? ' aria-expanded="true"' : ' aria-expanded="false"') +
       ">配置</button>" +
-      '<button type="button" class="btn btn-ghost" data-act="refresh-logs" ' +
-      (busy || state.logRefreshing[pid] ? "disabled" : "") +
-      ' title="从服务端重新读取本卡片日志">刷新日志</button>' +
-      '<button type="button" class="btn btn-ghost" data-act="clear-logs" ' +
-      (busy ? "disabled" : "") +
-      ">清空日志</button>" +
       "</div>" +
       /* HARD_GATE#736: logs-only dual surface; desktop box removed */
       /* HARD_GATE#810: dblclick whole log panel (head+box) → full modal */
       '<div class="card-surface-dual card-surface-log-only">' +
       '<div class="log-panel surface-log card-log-expanded" title="双击日志查看完整记录">' +
-      '<div class="log-panel-head"><span>日志（常显最近 6 条；双击看全部）</span><button type="button" class="btn-log-expand" data-act="open-log" data-pid="' +
+      '<div class="log-panel-head"><span>账号日志</span><div class="log-head-actions">' +
+      '<button type="button" class="btn-log-mini" data-act="refresh-logs" ' +
+      (busy || state.logRefreshing[pid] ? "disabled" : "") +
+      ' title="从服务端重新读取本卡片日志">刷新</button>' +
+      '<button type="button" class="btn-log-mini btn-log-mini-danger" data-act="clear-logs" ' +
+      (busy ? "disabled" : "") +
+      ' title="清空本卡片日志">清空</button>' +
+      '<button type="button" class="btn-log-expand" data-act="open-log" data-pid="' +
       esc(pid) +
-      '" title="查看完整日志">查看全部</button></div>' +
+      '" title="查看完整日志">查看全部</button>' +
+      '</div></div>' +
       '<div class="log-box log-viewport" data-log="' +
       esc(pid) +
       '" title="双击查看完整日志">' +
@@ -2921,12 +2929,13 @@ function setComposerMsg(text, kind) {
   }
 
   async function onStop(pid) {
+    if (state.busy[pid]) return;
     state.busy[pid] = true;
-    renderCards();
+    renderCards({ skipLogFetch: true });
     try {
       await api(
         "/api/profiles/" + encodeURIComponent(pid) + "/jobs/current",
-        { method: "DELETE" }
+        { method: "DELETE", timeoutMs: 15000 }
       );
       toast("已停止保活");
       pushGlobal("[" + pid + "] 已停止保活");
@@ -2938,10 +2947,10 @@ function setComposerMsg(text, kind) {
       state.cardMsg[pid] = msg;
       toast(msg, true);
       pushGlobal("[" + pid + "] 停止失败: " + msg, "error");
-      renderCards();
+      renderCards({ skipLogFetch: true });
     } finally {
       state.busy[pid] = false;
-      renderCards();
+      renderCards({ skipLogFetch: true });
     }
   }
 
@@ -3127,25 +3136,19 @@ function setComposerMsg(text, kind) {
   async function onConfigLogin(pid) {
     // HARD_GATE#784 + #save-login: modal 登录 = POST /login (写 password+sohoToken
     // 到 state) then refresh official desktops (no keepalive).
-    // BUGFIX: previously used PUT /api/profiles/{id} which does not exist
-    // (only PATCH, and patch rejects password) → silent no-op, state never
-    // got new password → later 启动 showed AUTH_FAILED / 4119.
-    if (!pid) return;
+    if (!pid || state.busy[pid]) return;
     state.busy[pid] = true;
     patchCardStatus(pid);
-    // if config form open, keep form; avoid full card wipe of inputs
+    const loginBtn = document.querySelector('#config-modal [data-act="login"]');
+    const origLoginText = loginBtn ? (loginBtn.textContent || "登录") : "登录";
+    if (loginBtn) {
+      loginBtn.disabled = true;
+      loginBtn.classList.add("is-loading");
+      loginBtn.textContent = "登录中…";
+    }
     try {
-      // pull latest draft from open form fields
-      const form =
-        $("#config-form") ||
-        document.querySelector('[data-id="' + pid + '"]') ||
-        document.querySelector('.config-modal [data-pid="' + pid + '"]');
-      if (form) {
-        const inputs = form.querySelectorAll("[data-key]");
-        for (let i = 0; i < inputs.length; i++) {
-          applyDraftFromEl(inputs[i]);
-        }
-      }
+      // Pull ONLY active segment buttons + checked radios + field values (never clobber with inactive seg-btns)
+      syncDraftFromOpenForm(pid);
       const d = ensureDraft(pid);
       const p = state.profiles.find(function (x) {
         return x.id === pid;
@@ -3164,12 +3167,14 @@ function setComposerMsg(text, kind) {
           isSubAccount: loginMode === "sub",
           clientProfile: d.clientProfile || undefined,
         },
+        timeoutMs: 30000,
       });
       // clear password from draft after successful write (matches onSave)
       d.password = "";
       toast("登录成功，正在刷新云桌面");
       pushGlobal("[" + pid + "] 配置登录成功，已写 state");
       await loadProfiles();
+      state.busy[pid] = false;
       await onDesktops(pid);
     } catch (e) {
       const msg = humanError(e, "登录失败");
@@ -3178,12 +3183,16 @@ function setComposerMsg(text, kind) {
       pushGlobal("[" + pid + "] " + msg, "error");
     } finally {
       state.busy[pid] = false;
-      // refresh modal desktop list without nuking logs if possible
+      if (loginBtn && loginBtn.isConnected) {
+        loginBtn.disabled = false;
+        loginBtn.classList.remove("is-loading");
+        loginBtn.textContent = origLoginText;
+      }
       if (state.configPid === pid) {
         try {
           refreshConfigModal();
         } catch (_) {
-          renderCards();
+          renderCards({ skipLogFetch: true });
         }
       } else {
         patchCardStatus(pid);
@@ -4416,6 +4425,70 @@ function setComposerMsg(text, kind) {
       });
     }
 
+    // UX: theme toggle (light / dark, persisted in localStorage)
+    const themeBtn = $("#btn-theme");
+    function syncThemeBtn() {
+      if (!themeBtn) return;
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      themeBtn.textContent = isDark ? "浅色" : "深色";
+      themeBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
+      themeBtn.title = isDark ? "切换为浅色主题" : "切换为深色主题";
+    }
+    syncThemeBtn();
+    if (themeBtn) {
+      themeBtn.addEventListener("click", function () {
+        const nextDark = document.documentElement.getAttribute("data-theme") !== "dark";
+        if (nextDark) document.documentElement.setAttribute("data-theme", "dark");
+        else document.documentElement.removeAttribute("data-theme");
+        try { localStorage.setItem("cmcc_theme", nextDark ? "dark" : "light"); } catch (_) {}
+        syncThemeBtn();
+      });
+    }
+
+    function copyTextToClipboard(text) {
+      const clean = String(text || "").trim();
+      if (!clean || clean === "暂无日志") {
+        toast("当前没有可复制的日志");
+        return;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(clean).then(
+          function () { toast("已复制到剪贴板"); },
+          function () { fallbackCopy(clean); }
+        );
+      } else {
+        fallbackCopy(clean);
+      }
+      function fallbackCopy(s) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = s;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+          toast("已复制到剪贴板");
+        } catch (_) {
+          toast("复制失败，请手动选中复制", true);
+        }
+      }
+    }
+
+    $("#btn-copy-log") &&
+      $("#btn-copy-log").addEventListener("click", function () {
+        const text = (state.globalLog || []).map(function (x) {
+          return (shanghaiHms(x.at) || "") + " " + (x.line || "");
+        }).join("\n");
+        copyTextToClipboard(text);
+      });
+    $("#btn-copy-full-log") &&
+      $("#btn-copy-full-log").addEventListener("click", function () {
+        const body = $("#log-full-body");
+        copyTextToClipboard(body ? body.innerText : "");
+      });
+
     // UX: explicit expand button for global run log (mobile-friendly alternative to dblclick)
     $("#btn-expand-global-log") &&
       $("#btn-expand-global-log").addEventListener("click", function () {
@@ -4496,50 +4569,61 @@ function setComposerMsg(text, kind) {
       });
     });
 
+    async function refreshComposerDesktops(hitBtn) {
+      const pid = state.composer.profileId;
+      if (!pid) {
+        setComposerMsg("请先登录以加载官方云桌面列表", "error");
+        toast("请先登录账号", true);
+        return;
+      }
+      if (state.busy[pid] || (hitBtn && hitBtn.disabled)) return;
+      const origText = hitBtn ? (hitBtn.textContent || "刷新列表") : "刷新列表";
+      try {
+        state.busy[pid] = true;
+        setComposerMsg("正在刷新官方云桌面列表…");
+        if (hitBtn) {
+          hitBtn.disabled = true;
+          hitBtn.classList.add("is-loading");
+          hitBtn.textContent = "刷新中…";
+        }
+        const deskData = await api(
+          "/api/profiles/" + encodeURIComponent(pid) + "/desktops?refresh=1",
+          { timeoutMs: 20000 }
+        );
+        const list =
+          (deskData && (deskData.desktops || deskData.items || deskData.list)) ||
+          (Array.isArray(deskData) ? deskData : []) ||
+          [];
+        state.desktops[pid] = list;
+        fillComposerDesktopSelect(list, state.composer.userServiceId || "");
+        setComposerMsg(
+          list.length
+            ? "已刷新官方云桌面 " + list.length + " 台"
+            : "官方列表为空",
+          list.length ? "ok" : "warn"
+        );
+      } catch (err) {
+        const msg = humanError(err, "刷新云桌面失败");
+        setComposerMsg(msg, "error");
+        toast(msg, true);
+      } finally {
+        state.busy[pid] = false;
+        if (hitBtn && hitBtn.isConnected) {
+          hitBtn.disabled = false;
+          hitBtn.classList.remove("is-loading");
+          hitBtn.textContent = origText;
+        }
+        fillComposerDesktopSelect(
+          state.desktops[pid] || [],
+          state.composer.userServiceId || ""
+        );
+      }
+    }
+
     $("#c-desk-refresh") &&
       $("#c-desk-refresh").addEventListener("click", function (ev) {
         ev.preventDefault();
-        const fake = { target: ev.currentTarget, preventDefault: function () {} };
-        const box = $("#c-desktop");
-        if (box) {
-          // reuse same path as in-panel refresh by synthesizing event on box listener
-        }
-        const pid = state.composer.profileId;
-        if (!pid) {
-          setComposerMsg("请先登录以加载官方云桌面列表", "error");
-          return;
-        }
-        (async function () {
-          const hit = $("#c-desk-refresh");
-          try {
-            state.busy[pid] = true;
-            setComposerMsg("正在刷新官方云桌面列表…");
-            setComposerDeskRefreshEnabled(true);
-            const deskData = await api(
-              "/api/profiles/" + encodeURIComponent(pid) + "/desktops"
-            );
-            const list =
-              (deskData && (deskData.desktops || deskData.items || deskData.list)) ||
-              (Array.isArray(deskData) ? deskData : []) ||
-              [];
-            state.desktops[pid] = list;
-            fillComposerDesktopSelect(list, state.composer.userServiceId || "");
-            setComposerMsg(
-              list.length
-                ? "已刷新官方云桌面 " + list.length + " 台"
-                : "官方列表为空",
-              list.length ? "ok" : "warn"
-            );
-          } catch (err) {
-            setComposerMsg((err && err.message) || "刷新云桌面失败", "error");
-          } finally {
-            state.busy[pid] = false;
-            fillComposerDesktopSelect(
-              state.desktops[pid] || [],
-              state.composer.userServiceId || ""
-            );
-          }
-        })();
+        refreshComposerDesktops(ev.currentTarget);
       });
 
     $("#c-desktop") &&
@@ -4563,52 +4647,7 @@ function setComposerMsg(text, kind) {
           : null;
         if (!hit) return;
         ev.preventDefault();
-        const pid = state.composer.profileId;
-        if (!pid) {
-          setComposerMsg("请先登录以加载官方云桌面列表", "error");
-          return;
-        }
-        (async function () {
-          try {
-            state.busy[pid] = true;
-            setComposerMsg("正在刷新官方云桌面列表…");
-            if (hit) {
-              hit.disabled = true;
-              hit.classList.add("is-loading");
-              hit.textContent = "刷新中…";
-            }
-            const deskData = await api(
-              "/api/profiles/" + encodeURIComponent(pid) + "/desktops"
-            );
-            const list =
-              (deskData && (deskData.desktops || deskData.items || deskData.list)) ||
-              (Array.isArray(deskData) ? deskData : []) ||
-              [];
-            state.desktops[pid] = list;
-            fillComposerDesktopSelect(
-              list,
-              state.composer.userServiceId || ""
-            );
-            setComposerMsg(
-              list.length
-                ? "已刷新官方云桌面 " + list.length + " 台"
-                : "官方列表为空",
-              list.length ? "ok" : "warn"
-            );
-          } catch (err) {
-            setComposerMsg(
-              (err && err.message) || "刷新云桌面失败",
-              "error"
-            );
-          } finally {
-            state.busy[pid] = false;
-            // rebuild CTA if list still empty / restore label
-            fillComposerDesktopSelect(
-              state.desktops[pid] || [],
-              state.composer.userServiceId || ""
-            );
-          }
-        })();
+        refreshComposerDesktops(hit);
       });
 
     $("#c-desktop") &&

@@ -281,12 +281,18 @@
     }
     return slice
       .map(function (x) {
-        const t = shanghaiHms(x.at) || shanghaiHms(Date.now()) || "";
+        const fullT = shanghaiHms(x.at) || shanghaiHms(Date.now()) || "";
+        const shortT = fullT.length >= 19 ? fullT.slice(11, 19) : fullT;
+        const lvl = x.level || (/失败|错误|异常|error/i.test(x.line || "") ? "error" : (/成功|已同步|完成|就绪/.test(x.line || "") ? "ok" : "info"));
         return (
-          '<div class="log-line ' +
+          '<div class="log-line level-' +
+          esc(lvl) +
+          " " +
           esc(x.level || "") +
-          '"><time>' +
-          esc(t) +
+          '"><time title="' +
+          esc(fullT) +
+          '">' +
+          esc(shortT) +
           "</time><span>" +
           esc(x.line) +
           "</span></div>"

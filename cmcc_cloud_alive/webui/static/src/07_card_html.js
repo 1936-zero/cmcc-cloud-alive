@@ -129,25 +129,27 @@
           ">停止保活</button>"
         : '<button type="button" class="btn btn-primary" data-act="start" ' +
           (busy ? "disabled" : "") +
-          ">开始保活</button>") +
+          ">启动保活</button>") +
       '<button type="button" class="btn btn-ghost" data-act="config" ' +
       (busy ? "disabled" : "") +
       (open ? ' aria-expanded="true"' : ' aria-expanded="false"') +
       ">配置</button>" +
-      '<button type="button" class="btn btn-ghost" data-act="refresh-logs" ' +
-      (busy || state.logRefreshing[pid] ? "disabled" : "") +
-      ' title="从服务端重新读取本卡片日志">刷新日志</button>' +
-      '<button type="button" class="btn btn-ghost" data-act="clear-logs" ' +
-      (busy ? "disabled" : "") +
-      ">清空日志</button>" +
       "</div>" +
       /* HARD_GATE#736: logs-only dual surface; desktop box removed */
       /* HARD_GATE#810: dblclick whole log panel (head+box) → full modal */
       '<div class="card-surface-dual card-surface-log-only">' +
       '<div class="log-panel surface-log card-log-expanded" title="双击日志查看完整记录">' +
-      '<div class="log-panel-head"><span>日志（常显最近 6 条；双击看全部）</span><button type="button" class="btn-log-expand" data-act="open-log" data-pid="' +
+      '<div class="log-panel-head"><span>账号日志</span><div class="log-head-actions">' +
+      '<button type="button" class="btn-log-mini" data-act="refresh-logs" ' +
+      (busy || state.logRefreshing[pid] ? "disabled" : "") +
+      ' title="从服务端重新读取本卡片日志">刷新</button>' +
+      '<button type="button" class="btn-log-mini btn-log-mini-danger" data-act="clear-logs" ' +
+      (busy ? "disabled" : "") +
+      ' title="清空本卡片日志">清空</button>' +
+      '<button type="button" class="btn-log-expand" data-act="open-log" data-pid="' +
       esc(pid) +
-      '" title="查看完整日志">查看全部</button></div>' +
+      '" title="查看完整日志">查看全部</button>' +
+      '</div></div>' +
       '<div class="log-box log-viewport" data-log="' +
       esc(pid) +
       '" title="双击查看完整日志">' +

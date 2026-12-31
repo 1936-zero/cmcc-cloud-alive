@@ -4,9 +4,18 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>爱家移动云电脑</title>
-  <meta name="color-scheme" content="light" />
+  <meta name="color-scheme" content="light dark" />
   <link rel="icon" type="image/png" href="/static/logo.png?v=869a" />
-  <link rel="stylesheet" href="/static/app.css?v=r6-20261231" />
+  <link rel="stylesheet" href="/static/app.css?v=r7-20261231" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("cmcc_theme");
+        var dark = saved === "dark" || (!saved && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      } catch (_) {}
+    })();
+  </script>
 </head>
 <body>
   <!-- Access gate (8317-style): setup / login before console -->
@@ -61,6 +70,7 @@
           <h1>爱家移动云电脑</h1>
           <p class="brand-sub">云电脑保活管理台 · 关掉页面仍在后台运行</p>
         </div>
+        <span class="sync-status" id="sync-status" aria-live="polite">就绪</span>
       </div>
       <div class="top-stats" id="top-stats" aria-live="polite" role="group" aria-label="按状态筛选账号">
         <button type="button" class="stat is-active" data-k="total" aria-pressed="true" title="显示全部账号">账号 0</button>
@@ -69,11 +79,11 @@
         <button type="button" class="stat stat-err" data-k="error" aria-pressed="false" title="筛选异常账号">异常 0</button>
       </div>
       <div class="top-actions">
-        <span class="sync-status" id="sync-status" aria-live="polite">就绪</span>
         <button type="button" class="btn btn-primary btn-sm" id="btn-toggle-composer" aria-expanded="true" title="展开或收起新建账号表单">+ 新建账号</button>
-        <button type="button" class="btn btn-ghost" id="btn-token" title="设置 / 修改访问密钥">设置令牌</button>
-        <button type="button" class="btn btn-ghost" id="btn-refresh" title="刷新">刷新</button>
-        <button type="button" class="btn btn-ghost" id="btn-help" title="查看帮助">查看帮助</button>
+        <button type="button" class="btn btn-ghost" id="btn-refresh" title="刷新账号与日志">刷新</button>
+        <button type="button" class="btn btn-ghost" id="btn-token" title="设置 / 修改访问密钥">访问密钥</button>
+        <button type="button" class="btn btn-ghost" id="btn-theme" title="切换浅色 / 深色主题" aria-pressed="false">深色</button>
+        <button type="button" class="btn btn-ghost" id="btn-help" title="查看帮助">帮助</button>
       </div>
     </header>
 
@@ -218,12 +228,13 @@
         </form>
       </section>
 
-      <section class="global-log-panel" aria-label="运行日志（双击查看全部）">
+      <section class="global-log-panel" aria-label="运行日志">
         <div class="panel-head">
-          <h3>运行日志（双击查看全部）</h3>
+          <h3>运行日志</h3>
           <div class="panel-head-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-log" title="复制运行日志">复制</button>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-expand-global-log" title="全屏查看运行日志">查看全部</button>
-            <button type="button" class="btn btn-ghost" id="btn-clear-log">清空</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-log">清空</button>
           </div>
         </div>
         <div class="log-box log-viewport" id="global-log"></div>
@@ -260,17 +271,17 @@
             <div class="help-body">
         <p>在同一页完成账号配置与保活控制，无需向导分步。</p>
         <ul>
-          <li>上方 Composer 填账号密码等，主按钮「保存并保活」。</li>
-          <li>下方卡片可并列管理多个账号：开始 / 停止 / 配置等；删除账号在配置弹窗内。</li>
+          <li>点顶栏「+ 新建账号」填写信息，主按钮「保存并保活」。</li>
+          <li>账号卡片可并列管理多个账号：启动 / 停止 / 配置；删除账号在配置弹窗内。</li>
           <li>关掉浏览器页面后，已启动的保活仍在后台运行。</li>
           <li>客户端类型可选 linux / windows / mac（保存后会写进档案，不会再自动变回 linux）。</li>
           <li>协议选中兴（ZTE）或深信服（SCG），按你的云电脑实际类型选择。</li>
-          <li>运行日志支持<strong>双击</strong>查看全部。</li>
+          <li>卡片日志与运行日志均支持「查看全部」或<strong>双击</strong>全屏查看。</li>
         </ul>
         <h4 style="margin:12px 0 6px;font-size:14px;">访问密钥</h4>
         <p>可选。保护控制台 API，<strong>不影响保活</strong>。打开原网址即可，密钥在门页填写，<strong>不要拼进 URL</strong>。</p>
         <ul>
-          <li>登录门输入；改密 / 清本机用顶栏「设置令牌」。</li>
+          <li>登录门输入；改密 / 清本机用顶栏「访问密钥」。</li>
           <li>也可 <code>.env</code> 写 <code>CMCC_WEBUI_TOKEN</code>（已有 token 文件优先）。</li>
         </ul>
         <p class="hint">细节见 README「WebUI 访问密钥」。</p>
@@ -285,7 +296,10 @@
     <div class="modal-card log-full-dialog log-full-card log-modal-card">
       <div class="log-full-head modal-head">
         <h2 id="log-full-title" class="log-full-title">完整日志</h2>
-        <button type="button" class="btn btn-ghost modal-x" id="log-full-close" data-close-log-modal="1" aria-label="关闭" title="关闭">×</button>
+        <div class="log-full-head-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-full-log" title="复制全部日志">复制</button>
+          <button type="button" class="btn btn-ghost modal-x" id="log-full-close" data-close-log-modal="1" aria-label="关闭" title="关闭">×</button>
+        </div>
       </div>
       <div class="log-box log-full-body log-full-box card-log" id="log-full-body" data-log-modal-body="1" role="log" aria-live="polite"></div>
     </div>
@@ -325,6 +339,6 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=r6-20261231"></script>
+  <script src="/static/app.js?v=r7-20261231"></script>
 </body>
 </html>

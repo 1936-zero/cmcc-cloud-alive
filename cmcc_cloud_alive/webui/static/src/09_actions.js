@@ -338,12 +338,13 @@
   }
 
   async function onStop(pid) {
+    if (state.busy[pid]) return;
     state.busy[pid] = true;
-    renderCards();
+    renderCards({ skipLogFetch: true });
     try {
       await api(
         "/api/profiles/" + encodeURIComponent(pid) + "/jobs/current",
-        { method: "DELETE" }
+        { method: "DELETE", timeoutMs: 15000 }
       );
       toast("已停止保活");
       pushGlobal("[" + pid + "] 已停止保活");
@@ -355,10 +356,10 @@
       state.cardMsg[pid] = msg;
       toast(msg, true);
       pushGlobal("[" + pid + "] 停止失败: " + msg, "error");
-      renderCards();
+      renderCards({ skipLogFetch: true });
     } finally {
       state.busy[pid] = false;
-      renderCards();
+      renderCards({ skipLogFetch: true });
     }
   }
 
@@ -544,25 +545,19 @@
   async function onConfigLogin(pid) {
     // HARD_GATE#784 + #save-login: modal 登录 = POST /login (写 password+sohoToken
     // 到 state) then refresh official desktops (no keepalive).
-    // BUGFIX: previously used PUT /api/profiles/{id} which does not exist
-    // (only PATCH, and patch rejects password) → silent no-op, state never
-    // got new password → later 启动 showed AUTH_FAILED / 4119.
-    if (!pid) return;
+    if (!pid || state.busy[pid]) return;
     state.busy[pid] = true;
     patchCardStatus(pid);
-    // if config form open, keep form; avoid full card wipe of inputs
+    const loginBtn = document.querySelector('#config-modal [data-act="login"]');
+    const origLoginText = loginBtn ? (loginBtn.textContent || "登录") : "登录";
+    if (loginBtn) {
+      loginBtn.disabled = true;
+      loginBtn.classList.add("is-loading");
+      loginBtn.textContent = "登录中…";
+    }
     try {
-      // pull latest draft from open form fields
-      const form =
-        $("#config-form") ||
-        document.querySelector('[data-id="' + pid + '"]') ||
-        document.querySelector('.config-modal [data-pid="' + pid + '"]');
-      if (form) {
-        const inputs = form.querySelectorAll("[data-key]");
-        for (let i = 0; i < inputs.length; i++) {
-          applyDraftFromEl(inputs[i]);
-        }
-      }
+      // Pull ONLY active segment buttons + checked radios + field values (never clobber with inactive seg-btns)
+      syncDraftFromOpenForm(pid);
       const d = ensureDraft(pid);
       const p = state.profiles.find(function (x) {
         return x.id === pid;
@@ -581,12 +576,14 @@
           isSubAccount: loginMode === "sub",
           clientProfile: d.clientProfile || undefined,
         },
+        timeoutMs: 30000,
       });
       // clear password from draft after successful write (matches onSave)
       d.password = "";
       toast("登录成功，正在刷新云桌面");
       pushGlobal("[" + pid + "] 配置登录成功，已写 state");
       await loadProfiles();
+      state.busy[pid] = false;
       await onDesktops(pid);
     } catch (e) {
       const msg = humanError(e, "登录失败");
@@ -595,12 +592,16 @@
       pushGlobal("[" + pid + "] " + msg, "error");
     } finally {
       state.busy[pid] = false;
-      // refresh modal desktop list without nuking logs if possible
+      if (loginBtn && loginBtn.isConnected) {
+        loginBtn.disabled = false;
+        loginBtn.classList.remove("is-loading");
+        loginBtn.textContent = origLoginText;
+      }
       if (state.configPid === pid) {
         try {
           refreshConfigModal();
         } catch (_) {
-          renderCards();
+          renderCards({ skipLogFetch: true });
         }
       } else {
         patchCardStatus(pid);
