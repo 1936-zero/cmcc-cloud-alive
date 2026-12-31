@@ -1,6 +1,8 @@
-  async function loadJobs() {
+  async function loadJobs(opts) {
+    opts = opts || {};
     try {
-      const data = await api("/api/jobs");
+      const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
+      const data = await api("/api/jobs", apiOpts);
       const jobs = (data && data.jobs) || data || [];
       const list = Array.isArray(jobs) ? jobs : [];
       // HARD_GATE#R3: wipe then single-writer rebuild
@@ -9,15 +11,22 @@
       for (let i = 0; i < list.length; i++) {
         upsertJob(list[i] || {}, { replace: true, force: true });
       }
+      return true;
     } catch (e) {
       logCatch("loadJobs", e);
+      if (opts.rethrow) throw e;
+      return false;
     }
   }
 
-  async function loadProfiles(forceExpandNone) {
+  async function loadProfiles(forceExpandNone, opts) {
+    opts = opts || {};
     try {
-      await loadJobs();
-      const data = await api("/api/profiles");
+      if (!opts.skipJobs) {
+        await loadJobs(opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined);
+      }
+      const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
+      const data = await api("/api/profiles", apiOpts);
       /* HARD_GATE#851: never show draft profiles on timeline */
       state.profiles = ((data && data.profiles) || []).filter(function (p) {
         return p && !p.draft && p.draft !== true && p.draft !== 1 && p.draft !== "1";
@@ -29,9 +38,14 @@
         /* config modal pid kept independently */
       }
       renderCards();
+      return true;
     } catch (e) {
-      toast(humanError(e, "列表加载失败"), true);
-      pushGlobal("列表加载失败: " + humanError(e), "error");
+      if (!opts.silentError) {
+        toast(humanError(e, "列表加载失败"), true);
+        pushGlobal("列表加载失败: " + humanError(e), "error");
+      }
+      if (opts.rethrow) throw e;
+      return false;
     }
   }
 
@@ -63,12 +77,14 @@
   }
 
   /** HARD_GATE#R2: one round-trip for many card logs; keeps #854/#855 empty+fingerprint rules. */
-  async function loadLogsBatch(pids, toastOk) {
+  async function loadLogsBatch(pids, toastOk, opts) {
+    opts = opts || {};
     const ids = (pids || []).filter(Boolean);
-    if (!ids.length) return;
+    if (!ids.length) return true;
     try {
       const q = ids.map(function (x) { return encodeURIComponent(x); }).join(",");
-      const data = await api("/api/logs/batch?profileIds=" + q + "&limit=200");
+      const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
+      const data = await api("/api/logs/batch?profileIds=" + q + "&limit=200", apiOpts);
       const bag = (data && data.logs) || {};
       ids.forEach(function (pid) {
         const lines = Array.isArray(bag[pid]) ? bag[pid] : [];
@@ -84,8 +100,13 @@
         if (toastOk || prevFp !== nextFp) applyLogsToDom(pid, !!toastOk);
       });
       if (toastOk) toast("日志已刷新");
+      return true;
     } catch (e) {
-      pushGlobal("批量日志读取失败: " + humanError(e), "error");
+      if (!opts.silentError) {
+        pushGlobal("批量日志读取失败: " + humanError(e), "error");
+      }
+      if (opts.rethrow) throw e;
+      return false;
     }
   }
 
@@ -151,27 +172,6 @@
         body.scrollTop = body.scrollHeight;
       }
     }
-  }
-
-  
-  function clearSavedToken(opts) {
-    opts = opts || {};
-    setToken("");
-    state.sseNeedTokenLogged = false;
-    if (state.es) {
-      try {
-        state.es.close();
-      } catch (_) { logCatch("catch", _); }
-      state.es = null;
-    }
-    loadSys().then(function () {
-      if (state.tokenRequired) {
-        pushGlobal("已清除本机令牌 · 需重新填写后才能连接事件流", "error");
-      } else {
-        connectSSE();
-      }
-    });
-    if (opts.toast !== false) toast("已清除本机令牌");
   }
 
   async function loadSys() {

@@ -2680,6 +2680,30 @@ button.desk-refresh-cta:hover,
   opacity: 0.65 !important;
   cursor: wait !important;
 }
+.btn.is-loading {
+  opacity: 0.72;
+  cursor: wait;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.btn.is-loading::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: cmccBtnSpin 0.75s linear infinite;
+}
+@keyframes cmccBtnSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 
 /* log modal close always clickable above mask */
 .log-full-modal,

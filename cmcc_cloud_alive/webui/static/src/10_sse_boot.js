@@ -299,24 +299,44 @@
   }
 
   function wireChrome() {
+    let topRefreshing = false;
     $("#btn-refresh") &&
       $("#btn-refresh").addEventListener("click", async function () {
         // HARD_GATE#843: top refresh reloads profiles + jobs + all card logs (minute paint path)
         const btn = $("#btn-refresh");
-        if (btn) btn.disabled = true;
+        if (topRefreshing || (btn && btn.disabled)) return;
+        topRefreshing = true;
+        const origText = btn ? btn.textContent || "刷新" : "刷新";
+        if (btn) {
+          btn.disabled = true;
+          btn.classList.add("is-loading");
+          btn.setAttribute("aria-busy", "true");
+          btn.textContent = "刷新中…";
+        }
         try {
-          await loadJobs();
-          await loadProfiles(false);
+          const reqOpts = { rethrow: true, silentError: true, timeoutMs: 15000 };
+          await loadJobs(reqOpts);
+          await loadProfiles(false, Object.assign({ skipJobs: true }, reqOpts));
           const ids = state.profiles.map(function (p) { return p.id; });
           // HARD_GATE#R2: batch card logs (one request)
-          await loadLogsBatch(ids, false);
-          await loadGlobalLogs().catch(function (err) { logCatch("promise", err); });
+          if (ids.length) {
+            await loadLogsBatch(ids, false, reqOpts);
+          }
+          await loadGlobalLogs(reqOpts);
           toast("已刷新账号与日志");
           pushGlobal("整页刷新完成 · " + ids.length + " 个账号");
         } catch (e) {
-          toast(humanError(e, "刷新失败"), true);
+          const msg = humanError(e, "刷新失败");
+          toast(msg.indexOf("刷新失败") === 0 ? msg : "刷新失败：" + msg, true);
+          pushGlobal("整页刷新失败: " + msg, "error");
         } finally {
-          if (btn) btn.disabled = false;
+          topRefreshing = false;
+          if (btn) {
+            btn.disabled = false;
+            btn.classList.remove("is-loading");
+            btn.removeAttribute("aria-busy");
+            btn.textContent = origText;
+          }
         }
       });
     $("#btn-token") &&

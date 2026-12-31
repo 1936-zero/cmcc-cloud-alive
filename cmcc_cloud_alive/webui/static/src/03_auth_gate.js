@@ -1,20 +1,3 @@
-  function randomToken(len) {
-    const n = Math.max(8, Math.min(64, len || 16));
-    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-    let out = "";
-    try {
-      const arr = new Uint8Array(n);
-      crypto.getRandomValues(arr);
-      for (let i = 0; i < n; i++) out += alphabet[arr[i] % alphabet.length];
-      return out;
-    } catch (_) {
-      for (let i = 0; i < n; i++) {
-        out += alphabet[Math.floor(Math.random() * alphabet.length)];
-      }
-      return out;
-    }
-  }
-
   function setGateErr(msg, which) {
     // which: "setup" | "login" | undefined (both clear / login preferred for display)
     const setupEl = $("#gate-setup-err");

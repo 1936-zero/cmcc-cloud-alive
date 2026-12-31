@@ -326,11 +326,6 @@
     }
   }
 
-  // Backward-compat alias (old handlers / residual callers).
-  async function onDesktopLogout(pid) {
-    return onClearThread(pid);
-  }
-
   async function onDelete(pid) {
     const p = state.profiles.find(function (x) {
       return x.id === pid;
@@ -518,17 +513,6 @@
     );
   }
 
-  function desktopSpecText(d) {
-    d = d || {};
-    const spu = d.spuCode || d.spu_code || "";
-    if (spu) return String(spu);
-    const cpu = d.cpu || d.cpuNum || d.cpuCore || "";
-    const mem = d.memory || d.mem || d.ram || "";
-    if (cpu || mem) return String(cpu || "—") + "C / " + String(mem || "—") + "G";
-    const spec = d.spec || d.productName || d.packageName || d.resourceName || "";
-    return spec ? String(spec) : "—";
-  }
-
   function desktopStatusText(d) {
     d = d || {};
     const st =
@@ -592,11 +576,6 @@
         ? "官方 list_clouds 已加载；在操作列点击「选择」"
         : "登录成功后展示官方 list_clouds（名称 / id | spuCode：xxx）";
     }
-  }
-
-  function desktopOptionLabel(d) {
-    /* HARD_GATE#781: 名称 / id | spuCode：xxx */
-    return desktopRowText(d || {});
   }
 
   function fillComposerDesktopSelect(list, selectedId) {
@@ -1052,11 +1031,6 @@
       if (btn) btn.disabled = false;
       if (loginBtn) loginBtn.disabled = false;
     }
-  }
-
-  // legacy alias (submit handler name used in older wires)
-  async function composerLoginAndStart(ev) {
-    return composerSaveAndStart(ev);
   }
 
 

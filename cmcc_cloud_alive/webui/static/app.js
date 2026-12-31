@@ -142,23 +142,6 @@
     }
   }
 
-  function randomToken(len) {
-    const n = Math.max(8, Math.min(64, len || 16));
-    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-    let out = "";
-    try {
-      const arr = new Uint8Array(n);
-      crypto.getRandomValues(arr);
-      for (let i = 0; i < n; i++) out += alphabet[arr[i] % alphabet.length];
-      return out;
-    } catch (_) {
-      for (let i = 0; i < n; i++) {
-        out += alphabet[Math.floor(Math.random() * alphabet.length)];
-      }
-      return out;
-    }
-  }
-
   function setGateErr(msg, which) {
     // which: "setup" | "login" | undefined (both clear / login preferred for display)
     const setupEl = $("#gate-setup-err");
@@ -741,6 +724,7 @@ function wireAccessGate() {
       LOGIN_REQUIRED: "请先登录账号",
       DESKTOP_REQUIRED: "请先选择云桌面再启动",
       NETWORK: "网络异常，请稍后重试",
+      TIMEOUT: "请求超时，请稍后重试",
     };
     let base = "";
     if (code && map[code]) {
@@ -782,17 +766,38 @@ function wireAccessGate() {
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(body);
     }
+    let controller = null;
+    let timer = null;
+    let timedOut = false;
+    if (opts.timeoutMs > 0 && typeof AbortController !== "undefined") {
+      controller = new AbortController();
+      timer = setTimeout(function () {
+        timedOut = true;
+        try {
+          controller.abort();
+        } catch (_) {}
+      }, opts.timeoutMs);
+    }
     let res;
     try {
-      res = await fetch(path, {
+      const fetchOpts = {
         method: opts.method || "GET",
         headers: headers,
         body: body,
-      });
+      };
+      if (controller) fetchOpts.signal = controller.signal;
+      res = await fetch(path, fetchOpts);
     } catch (e) {
+      if (timedOut || (e && e.name === "AbortError")) {
+        const err = new Error("请求超时，请稍后重试");
+        err.code = "TIMEOUT";
+        throw err;
+      }
       const err = new Error("网络异常，请稍后重试");
       err.code = "NETWORK";
       throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     const text = await res.text();
     let data = null;
@@ -1101,9 +1106,11 @@ function wireAccessGate() {
       });
   }
 
-  async function loadGlobalLogs() {
+  async function loadGlobalLogs(opts) {
+    opts = opts || {};
     try {
-      const res = await api("/api/global-logs?limit=500");
+      const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
+      const res = await api("/api/global-logs?limit=500", apiOpts);
       const lines = (res && res.lines) || [];
       state.globalLog = lines.map(function (x) {
         return {
@@ -1118,6 +1125,7 @@ function wireAccessGate() {
       renderGlobalLog();
       return state.globalLog;
     } catch (e) {
+      if (opts.rethrow) throw e;
       return state.globalLog || [];
     }
   }
@@ -1682,11 +1690,6 @@ function wireAccessGate() {
     return html + "</div>" + deskRefreshCtaHtml(pid, false, !!state.busy[pid]);
   }
 
-  /* compat alias — no native select options */
-  function desktopOptionsHtml(pid, selected) {
-    return desktopSegmentedHtml(pid, selected, false);
-  }
-
   function cardHtml(p) {
     const pid = p.id;
     const st = statusOf(p);
@@ -2096,22 +2099,6 @@ function wireAccessGate() {
     refreshConfigModal();
   }
 
-  
-  function setConfigError(pid, msg) {
-    const text = String(msg || "").trim();
-    if (text) state.cardMsg[pid] = text;
-    else delete state.cardMsg[pid];
-    const el = document.getElementById("config-modal-error");
-    if (!el) return;
-    if (!text) {
-      el.remove();
-      return;
-    }
-    el.classList.remove("hidden");
-    el.textContent = text;
-    el.setAttribute("role", "alert");
-  }
-
 function setComposerMsg(text, kind) {
     const el = $("#composer-msg");
     if (!el) return;
@@ -2183,9 +2170,11 @@ function setComposerMsg(text, kind) {
   }
 
 
-  async function loadJobs() {
+  async function loadJobs(opts) {
+    opts = opts || {};
     try {
-      const data = await api("/api/jobs");
+      const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
+      const data = await api("/api/jobs", apiOpts);
       const jobs = (data && data.jobs) || data || [];
       const list = Array.isArray(jobs) ? jobs : [];
       // HARD_GATE#R3: wipe then single-writer rebuild
@@ -2194,15 +2183,22 @@ function setComposerMsg(text, kind) {
       for (let i = 0; i < list.length; i++) {
         upsertJob(list[i] || {}, { replace: true, force: true });
       }
+      return true;
     } catch (e) {
       logCatch("loadJobs", e);
+      if (opts.rethrow) throw e;
+      return false;
     }
   }
 
-  async function loadProfiles(forceExpandNone) {
+  async function loadProfiles(forceExpandNone, opts) {
+    opts = opts || {};
     try {
-      await loadJobs();
-      const data = await api("/api/profiles");
+      if (!opts.skipJobs) {
+        await loadJobs(opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined);
+      }
+      const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
+      const data = await api("/api/profiles", apiOpts);
       /* HARD_GATE#851: never show draft profiles on timeline */
       state.profiles = ((data && data.profiles) || []).filter(function (p) {
         return p && !p.draft && p.draft !== true && p.draft !== 1 && p.draft !== "1";
@@ -2214,9 +2210,14 @@ function setComposerMsg(text, kind) {
         /* config modal pid kept independently */
       }
       renderCards();
+      return true;
     } catch (e) {
-      toast(humanError(e, "列表加载失败"), true);
-      pushGlobal("列表加载失败: " + humanError(e), "error");
+      if (!opts.silentError) {
+        toast(humanError(e, "列表加载失败"), true);
+        pushGlobal("列表加载失败: " + humanError(e), "error");
+      }
+      if (opts.rethrow) throw e;
+      return false;
     }
   }
 
@@ -2248,12 +2249,14 @@ function setComposerMsg(text, kind) {
   }
 
   /** HARD_GATE#R2: one round-trip for many card logs; keeps #854/#855 empty+fingerprint rules. */
-  async function loadLogsBatch(pids, toastOk) {
+  async function loadLogsBatch(pids, toastOk, opts) {
+    opts = opts || {};
     const ids = (pids || []).filter(Boolean);
-    if (!ids.length) return;
+    if (!ids.length) return true;
     try {
       const q = ids.map(function (x) { return encodeURIComponent(x); }).join(",");
-      const data = await api("/api/logs/batch?profileIds=" + q + "&limit=200");
+      const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
+      const data = await api("/api/logs/batch?profileIds=" + q + "&limit=200", apiOpts);
       const bag = (data && data.logs) || {};
       ids.forEach(function (pid) {
         const lines = Array.isArray(bag[pid]) ? bag[pid] : [];
@@ -2269,8 +2272,13 @@ function setComposerMsg(text, kind) {
         if (toastOk || prevFp !== nextFp) applyLogsToDom(pid, !!toastOk);
       });
       if (toastOk) toast("日志已刷新");
+      return true;
     } catch (e) {
-      pushGlobal("批量日志读取失败: " + humanError(e), "error");
+      if (!opts.silentError) {
+        pushGlobal("批量日志读取失败: " + humanError(e), "error");
+      }
+      if (opts.rethrow) throw e;
+      return false;
     }
   }
 
@@ -2336,27 +2344,6 @@ function setComposerMsg(text, kind) {
         body.scrollTop = body.scrollHeight;
       }
     }
-  }
-
-  
-  function clearSavedToken(opts) {
-    opts = opts || {};
-    setToken("");
-    state.sseNeedTokenLogged = false;
-    if (state.es) {
-      try {
-        state.es.close();
-      } catch (_) { logCatch("catch", _); }
-      state.es = null;
-    }
-    loadSys().then(function () {
-      if (state.tokenRequired) {
-        pushGlobal("已清除本机令牌 · 需重新填写后才能连接事件流", "error");
-      } else {
-        connectSSE();
-      }
-    });
-    if (opts.toast !== false) toast("已清除本机令牌");
   }
 
   async function loadSys() {
@@ -2744,11 +2731,6 @@ function setComposerMsg(text, kind) {
     }
   }
 
-  // Backward-compat alias (old handlers / residual callers).
-  async function onDesktopLogout(pid) {
-    return onClearThread(pid);
-  }
-
   async function onDelete(pid) {
     const p = state.profiles.find(function (x) {
       return x.id === pid;
@@ -2936,17 +2918,6 @@ function setComposerMsg(text, kind) {
     );
   }
 
-  function desktopSpecText(d) {
-    d = d || {};
-    const spu = d.spuCode || d.spu_code || "";
-    if (spu) return String(spu);
-    const cpu = d.cpu || d.cpuNum || d.cpuCore || "";
-    const mem = d.memory || d.mem || d.ram || "";
-    if (cpu || mem) return String(cpu || "—") + "C / " + String(mem || "—") + "G";
-    const spec = d.spec || d.productName || d.packageName || d.resourceName || "";
-    return spec ? String(spec) : "—";
-  }
-
   function desktopStatusText(d) {
     d = d || {};
     const st =
@@ -3010,11 +2981,6 @@ function setComposerMsg(text, kind) {
         ? "官方 list_clouds 已加载；在操作列点击「选择」"
         : "登录成功后展示官方 list_clouds（名称 / id | spuCode：xxx）";
     }
-  }
-
-  function desktopOptionLabel(d) {
-    /* HARD_GATE#781: 名称 / id | spuCode：xxx */
-    return desktopRowText(d || {});
   }
 
   function fillComposerDesktopSelect(list, selectedId) {
@@ -3470,11 +3436,6 @@ function setComposerMsg(text, kind) {
       if (btn) btn.disabled = false;
       if (loginBtn) loginBtn.disabled = false;
     }
-  }
-
-  // legacy alias (submit handler name used in older wires)
-  async function composerLoginAndStart(ev) {
-    return composerSaveAndStart(ev);
   }
 
 
@@ -4019,24 +3980,44 @@ function setComposerMsg(text, kind) {
   }
 
   function wireChrome() {
+    let topRefreshing = false;
     $("#btn-refresh") &&
       $("#btn-refresh").addEventListener("click", async function () {
         // HARD_GATE#843: top refresh reloads profiles + jobs + all card logs (minute paint path)
         const btn = $("#btn-refresh");
-        if (btn) btn.disabled = true;
+        if (topRefreshing || (btn && btn.disabled)) return;
+        topRefreshing = true;
+        const origText = btn ? btn.textContent || "刷新" : "刷新";
+        if (btn) {
+          btn.disabled = true;
+          btn.classList.add("is-loading");
+          btn.setAttribute("aria-busy", "true");
+          btn.textContent = "刷新中…";
+        }
         try {
-          await loadJobs();
-          await loadProfiles(false);
+          const reqOpts = { rethrow: true, silentError: true, timeoutMs: 15000 };
+          await loadJobs(reqOpts);
+          await loadProfiles(false, Object.assign({ skipJobs: true }, reqOpts));
           const ids = state.profiles.map(function (p) { return p.id; });
           // HARD_GATE#R2: batch card logs (one request)
-          await loadLogsBatch(ids, false);
-          await loadGlobalLogs().catch(function (err) { logCatch("promise", err); });
+          if (ids.length) {
+            await loadLogsBatch(ids, false, reqOpts);
+          }
+          await loadGlobalLogs(reqOpts);
           toast("已刷新账号与日志");
           pushGlobal("整页刷新完成 · " + ids.length + " 个账号");
         } catch (e) {
-          toast(humanError(e, "刷新失败"), true);
+          const msg = humanError(e, "刷新失败");
+          toast(msg.indexOf("刷新失败") === 0 ? msg : "刷新失败：" + msg, true);
+          pushGlobal("整页刷新失败: " + msg, "error");
         } finally {
-          if (btn) btn.disabled = false;
+          topRefreshing = false;
+          if (btn) {
+            btn.disabled = false;
+            btn.classList.remove("is-loading");
+            btn.removeAttribute("aria-busy");
+            btn.textContent = origText;
+          }
         }
       });
     $("#btn-token") &&

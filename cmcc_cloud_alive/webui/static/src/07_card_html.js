@@ -407,22 +407,6 @@
     refreshConfigModal();
   }
 
-  
-  function setConfigError(pid, msg) {
-    const text = String(msg || "").trim();
-    if (text) state.cardMsg[pid] = text;
-    else delete state.cardMsg[pid];
-    const el = document.getElementById("config-modal-error");
-    if (!el) return;
-    if (!text) {
-      el.remove();
-      return;
-    }
-    el.classList.remove("hidden");
-    el.textContent = text;
-    el.setAttribute("role", "alert");
-  }
-
 function setComposerMsg(text, kind) {
     const el = $("#composer-msg");
     if (!el) return;

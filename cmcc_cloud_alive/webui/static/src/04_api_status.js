@@ -54,6 +54,7 @@
       LOGIN_REQUIRED: "请先登录账号",
       DESKTOP_REQUIRED: "请先选择云桌面再启动",
       NETWORK: "网络异常，请稍后重试",
+      TIMEOUT: "请求超时，请稍后重试",
     };
     let base = "";
     if (code && map[code]) {
@@ -95,17 +96,38 @@
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(body);
     }
+    let controller = null;
+    let timer = null;
+    let timedOut = false;
+    if (opts.timeoutMs > 0 && typeof AbortController !== "undefined") {
+      controller = new AbortController();
+      timer = setTimeout(function () {
+        timedOut = true;
+        try {
+          controller.abort();
+        } catch (_) {}
+      }, opts.timeoutMs);
+    }
     let res;
     try {
-      res = await fetch(path, {
+      const fetchOpts = {
         method: opts.method || "GET",
         headers: headers,
         body: body,
-      });
+      };
+      if (controller) fetchOpts.signal = controller.signal;
+      res = await fetch(path, fetchOpts);
     } catch (e) {
+      if (timedOut || (e && e.name === "AbortError")) {
+        const err = new Error("请求超时，请稍后重试");
+        err.code = "TIMEOUT";
+        throw err;
+      }
       const err = new Error("网络异常，请稍后重试");
       err.code = "NETWORK";
       throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     const text = await res.text();
     let data = null;

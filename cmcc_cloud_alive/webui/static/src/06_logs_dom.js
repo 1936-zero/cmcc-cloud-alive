@@ -51,9 +51,11 @@
       });
   }
 
-  async function loadGlobalLogs() {
+  async function loadGlobalLogs(opts) {
+    opts = opts || {};
     try {
-      const res = await api("/api/global-logs?limit=500");
+      const apiOpts = opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : undefined;
+      const res = await api("/api/global-logs?limit=500", apiOpts);
       const lines = (res && res.lines) || [];
       state.globalLog = lines.map(function (x) {
         return {
@@ -68,6 +70,7 @@
       renderGlobalLog();
       return state.globalLog;
     } catch (e) {
+      if (opts.rethrow) throw e;
       return state.globalLog || [];
     }
   }
@@ -630,10 +633,5 @@
     }
     /* HARD_GATE#747: keep refresh after selected / list loaded */
     return html + "</div>" + deskRefreshCtaHtml(pid, false, !!state.busy[pid]);
-  }
-
-  /* compat alias — no native select options */
-  function desktopOptionsHtml(pid, selected) {
-    return desktopSegmentedHtml(pid, selected, false);
   }
 
