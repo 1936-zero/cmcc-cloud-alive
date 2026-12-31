@@ -270,7 +270,59 @@ WebUI 是壳：卡片 / 表单 / 日志；真正保活走与交互版同一套 `
 
 ## 用 Docker 启动网页版 WebUI
 
-> 上一节「方式 C」已覆盖 Docker 一键启动。本节补充数据卷、多账户与排障细节。不想用 Docker 的话，用「方式 B：本机网页版（免 Docker）」更简单。
+> 上一节「方式 C」已覆盖源码构建启动。如果你使用 **飞牛OS（fnOS）、OpenWrt / ImmortalWrt 或其他 NAS**，不方便拉取源码，可以直接拉取官方预构建镜像（支持 `linux/amd64` 与 `linux/arm64`，基于精简 Alpine 约 **105 MB**）。
+
+### 零源码拉取预构建镜像（飞牛OS / OpenWrt / 通用 Docker）
+
+镜像地址（无需登录即可匿名拉取，随 `main` 分支自动更新）：
+
+```text
+ghcr.io/1936-zero/cmcc-cloud-alive:latest
+```
+
+#### 1. 飞牛OS（fnOS）/ 通用 Docker Compose（推荐）
+
+打开飞牛OS **Docker → Compose → 新增项目**，直接粘贴以下内容即可一键拉取启动（无需源码目录）：
+
+```yaml
+services:
+  cmcc-webui:
+    image: ghcr.io/1936-zero/cmcc-cloud-alive:latest
+    container_name: cmcc-webui
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      HOME: /data
+      CMCC_ALIVE_HOME: /data
+      CMCC_WEBUI_HOST: "0.0.0.0"
+      CMCC_WEBUI_PORT: "28080"
+    volumes:
+      - cmcc_data:/data
+
+volumes:
+  cmcc_data:
+```
+
+启动后浏览器访问 `http://设备IP:28080`。
+
+#### 2. OpenWrt / ImmortalWrt（LuCI DockerMan 图形界面）
+
+1. 打开 **LuCI → Docker → 镜像**，在「拉取镜像」填入 `ghcr.io/1936-zero/cmcc-cloud-alive:latest` 点拉取；
+2. 打开 **Docker → 容器 → 添加**，点击页面最上方 `解析 CLI` 旁边的蓝色 **`命令行`** 按钮；
+3. 粘贴下面整段命令点 **提交**（会自动填好全部环境变量、网络与数据卷，无需手动逐项填表），再拉到页面底部点 **提交** 创建容器：
+
+```sh
+docker run -d --name cmcc-webui --network host --restart unless-stopped -e TZ=Asia/Shanghai -e HOME=/data -e CMCC_ALIVE_HOME=/data -e CMCC_WEBUI_HOST=0.0.0.0 -e CMCC_WEBUI_PORT=28080 -v cmcc_data:/data ghcr.io/1936-zero/cmcc-cloud-alive:latest
+```
+
+4. 回到 **Docker → 容器** 列表，勾选 `cmcc-webui` 点击 **启动**，然后访问 `http://路由器IP:28080`。
+
+> **路由器 / NAS 提醒**：
+> - 本镜像与 `ecloud-cmsszte-alive` 共用 `python:3.12-alpine` 基础层，两套同时部署合计仅占约 **130 MB** 磁盘。
+> - 如此前拉取失败残留缓存，可先在终端运行 `docker system prune -af` 释放空间。
+> - 若路由器开启了 OpenClash / PassWall 等透明代理，请将运营商域名或该容器流量放行**国内直连**，避免登录风控或保活超时。
+> - 手动填表单时，**用户 (`-u`) 请留空**（镜像已内置专用用户 `10001`），不要硬填 `1000:1000`。
 
 ### 前置条件
 
@@ -326,7 +378,7 @@ spawn failed: [Errno 2] No such file or directory: '/data'
 
 | 路径 | 说明 |
 |---|---|
-| **Docker WebUI** | 镜像是 **Linux 容器**。Windows / macOS 需 **Docker Desktop**（或等价引擎）跑同一 compose；宿主机系统差异主要在引擎与 volume，不在业务代码。Apple Silicon 建议确认以 `linux/amd64` 构建/运行（仓库 vendored wheel 面向 manylinux x86_64）。 |
+| **Docker WebUI** | 镜像是 **Linux 多架构容器**（原生支持 `linux/amd64` 与 `linux/arm64`，包含 Apple Silicon、ARM64 软路由与 x86 NAS）。Windows / macOS 需 **Docker Desktop**（或等价引擎）跑同一 compose；宿主机系统差异主要在引擎与 volume，不在业务代码。 |
 | **Python CLI** | README 方式 A：Linux / macOS / Windows + Python 3.10+。 |
 | **本机 pip 装 WebUI** | 可启动；LIVE 启停偏 Unix 进程模型，**正式给用户请优先 Docker WebUI**。 |
 
