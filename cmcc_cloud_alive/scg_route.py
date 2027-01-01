@@ -1102,7 +1102,7 @@ def _run_once(
             index=0,
         )
         vm_phases_fired.add("start")
-        while True:
+        while core.thread_stop_requested() is not True:
             now = time.monotonic()
             elapsed = now - started
             if duration_seconds > 0 and elapsed >= duration_seconds:

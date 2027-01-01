@@ -355,7 +355,16 @@
   }
 
   function classifyLogLine(line) {
-    const s = String(line || "").toLowerCase();
+    const raw = String(line || "");
+    const s = raw.toLowerCase();
+    // Startup banner bullets explain retry policy (contain "5xx"/"失败"); keep neutral info color.
+    if (
+      s.indexOf("不退出，自动跳过本轮并重试") >= 0 ||
+      s.indexOf("每分钟状态检测只打印展示") >= 0 ||
+      s.indexOf("每轮保活前检测开机状态") >= 0
+    ) {
+      return "";
+    }
     if (
       s.indexOf("token") >= 0 ||
       s.indexOf("refreshtoken") >= 0 ||
@@ -364,6 +373,19 @@
       s.indexOf("令牌刷新") >= 0
     ) {
       return "token";
+    }
+    if (
+      s.indexOf("error") >= 0 ||
+      s.indexOf("fail") >= 0 ||
+      s.indexOf("exception") >= 0 ||
+      s.indexOf("sigkill") >= 0 ||
+      s.indexOf("(oom)") >= 0 ||
+      /child exited rc=(?!0\b)-?\d+/.test(s) ||
+      /worker exited rc=(?!0\b)-?\d+/.test(s) ||
+      s.indexOf("失败") >= 0 ||
+      s.indexOf("异常") >= 0
+    ) {
+      return "error";
     }
     if (
       s.indexOf("5xx") >= 0 ||
@@ -375,15 +397,6 @@
       /\b5\d\d\b/.test(s)
     ) {
       return "warn";
-    }
-    if (
-      s.indexOf("error") >= 0 ||
-      s.indexOf("fail") >= 0 ||
-      s.indexOf("exception") >= 0 ||
-      s.indexOf("失败") >= 0 ||
-      s.indexOf("异常") >= 0
-    ) {
-      return "error";
     }
     return "";
   }

@@ -341,29 +341,24 @@ class KpiCollector:
         return stats
 
 
-# Process-wide optional collector (set by scg_route per session)
-_ACTIVE: Optional[KpiCollector] = None
-_ACTIVE_LOCK = threading.Lock()
+# Thread-local optional collector (set by scg_route per session so concurrent
+# in-process SCG worker threads never stomp each other's KPI collector).
+_ACTIVE_TLS = threading.local()
 
 
 def start_session(session_tag: str = "", path: Optional[Path] = None) -> KpiCollector:
-    global _ACTIVE
     c = KpiCollector(session_tag=session_tag, path=path)
-    with _ACTIVE_LOCK:
-        _ACTIVE = c
+    _ACTIVE_TLS.collector = c
     return c
 
 
 def get_active() -> Optional[KpiCollector]:
-    with _ACTIVE_LOCK:
-        return _ACTIVE
+    return getattr(_ACTIVE_TLS, "collector", None)
 
 
 def end_session(flush: bool = True) -> Optional[Path]:
-    global _ACTIVE
-    with _ACTIVE_LOCK:
-        c = _ACTIVE
-        _ACTIVE = None
+    c = getattr(_ACTIVE_TLS, "collector", None)
+    _ACTIVE_TLS.collector = None
     if c is None:
         return None
     if flush:

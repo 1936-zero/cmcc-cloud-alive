@@ -3094,10 +3094,29 @@ def _simple_cloud_status_with_force_retry(target, state_path, context="状态检
         return cloud.status(target, state_path)
 
 
+def _simple_stop_requested():
+    return core.thread_stop_requested() is True
+
+
+def _simple_sleep(seconds):
+    """Sleep up to ``seconds``; return True immediately if thread stop is requested."""
+    import threading
+
+    ev = core.get_thread_stop_event()
+    if isinstance(ev, threading.Event):
+        return bool(ev.wait(max(0.0, float(seconds))))
+    time.sleep(seconds)
+    return False
+
+
 def _simple_run_keepalive(target, state_path, protocol, interval_minutes, traffic_seconds, mode):
     interval_seconds = max(1, int(interval_minutes) * 60)
     traffic_seconds = max(1, int(traffic_seconds))
+    if _simple_stop_requested():
+        return
     _simple_ensure_token(state_path, "首次开机检查前")
+    if _simple_stop_requested():
+        return
     print("\n[首次开机检查] 正在检测云电脑状态……", flush=True)
     try:
         pre_snap = _simple_cloud_status_with_force_retry(
@@ -3130,6 +3149,8 @@ def _simple_run_keepalive(target, state_path, protocol, interval_minutes, traffi
                 f"[首次开机检查] 首次状态检测/开机失败，任务终止，不进入保活：{boot_err}",
                 flush=True,
             )
+            return
+        if _simple_stop_requested():
             return
         if not boot_res.get("ok"):
             is_soft = bool(
@@ -3188,6 +3209,8 @@ def _simple_run_keepalive(target, state_path, protocol, interval_minutes, traffi
             else:
                 print("[首次开机检查] 首次状态检测/开机失败，任务终止，不进入保活", flush=True)
                 return
+    if _simple_stop_requested():
+        return
     try:
         disc = desktop_keepalive.disconnect_time(target, state_path)
         _print_disconnect_time(disc)
@@ -3222,10 +3245,12 @@ def _simple_run_keepalive(target, state_path, protocol, interval_minutes, traffi
     # Backoff after gateway blips so we don't hammer a dying openresty.
     transient_backoff_seconds = 30
     try:
-        while True:
+        while not _simple_stop_requested():
             round_no += 1
             try:
                 token_ok = _simple_ensure_token(state_path, f"第{round_no}轮保活前")
+                if _simple_stop_requested():
+                    break
                 if not token_ok:
                     # Transient 5xx or re-login failure: skip this round, wait, continue.
                     print(
@@ -3233,7 +3258,8 @@ def _simple_run_keepalive(target, state_path, protocol, interval_minutes, traffi
                         f"token检查未通过，{transient_backoff_seconds}s后重试",
                         flush=True,
                     )
-                    time.sleep(transient_backoff_seconds)
+                    if _simple_sleep(transient_backoff_seconds):
+                        break
                     continue
                 # Forever mode: if cloud auto-powered-off (~30min idle), re-boot
                 # via L0 real power-on (protocol branch) before L1 keepalive.
@@ -3244,6 +3270,8 @@ def _simple_run_keepalive(target, state_path, protocol, interval_minutes, traffi
                             target, state_path,
                             context=f"第{round_no}轮保活前开机检测",
                         )
+                        if _simple_stop_requested():
+                            break
                         if not cloud.is_running(snap):
                             print(
                                 f"[{core.short_time()}] 第{round_no}轮：云电脑未运行，"
@@ -3254,6 +3282,8 @@ def _simple_run_keepalive(target, state_path, protocol, interval_minutes, traffi
                                 target, state_path, protocol,
                                 boot_wait=180, timeout=140,
                             )
+                            if _simple_stop_requested():
+                                break
                             post = boot_res.get("status")
                             if post is None:
                                 try:
@@ -3279,7 +3309,8 @@ def _simple_run_keepalive(target, state_path, protocol, interval_minutes, traffi
                                     f"{backoff}s后重试（本轮不进L1）",
                                     flush=True,
                                 )
-                                time.sleep(backoff)
+                                if _simple_sleep(backoff):
+                                    break
                                 continue
                             print(
                                 f"[{core.short_time()}] 第{round_no}轮开机完成 "
@@ -3294,8 +3325,11 @@ def _simple_run_keepalive(target, state_path, protocol, interval_minutes, traffi
                             f"（本轮跳过L1，{transient_backoff_seconds}s后重试）：{boot_err}",
                             flush=True,
                         )
-                        time.sleep(transient_backoff_seconds)
+                        if _simple_sleep(transient_backoff_seconds):
+                            break
                         continue
+                if _simple_stop_requested():
+                    break
                 # Start round timing only after all pre-flight checks are done.
                 # Token refresh/re-login time must not consume the user-configured
                 # keepalive traffic duration or the configured round interval.
@@ -3342,14 +3376,21 @@ def _simple_run_keepalive(target, state_path, protocol, interval_minutes, traffi
                         f"duration={product_report.get('duration')}s",
                         flush=True,
                     )
+                if _simple_stop_requested():
+                    break
                 _simple_status_tick(target, state_path)
                 if str(mode) == "1":
                     print(f"[{core.short_time()}] 保活结束", flush=True)
                     print("单次保活任务已完成", flush=True)
                     return
                 while time.time() - started < interval_seconds:
+                    if _simple_stop_requested():
+                        break
                     remain = interval_seconds - (time.time() - started)
-                    time.sleep(min(60, max(1, int(remain))))
+                    if _simple_sleep(min(60, max(1, int(remain)))):
+                        break
+                    if _simple_stop_requested():
+                        break
                     if time.time() - last_status >= 60:
                         _simple_status_tick(target, state_path)
                         last_status = time.time()
@@ -3362,7 +3403,8 @@ def _simple_run_keepalive(target, state_path, protocol, interval_minutes, traffi
                     f"[{core.short_time()}] 第{round_no}轮保活异常（将继续下一轮）：{err}",
                     flush=True,
                 )
-                time.sleep(transient_backoff_seconds)
+                if _simple_sleep(transient_backoff_seconds):
+                    break
     except KeyboardInterrupt:
         print("\n收到中断，已退出保活。", flush=True)
         print("如需释放桌面会话锁，请输入 logout", flush=True)

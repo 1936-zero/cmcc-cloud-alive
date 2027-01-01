@@ -1266,12 +1266,13 @@ def run_zte_keepalive_session(firm: ZTEFirmAuth, connect_str: str, *,
                     f"data={part.get('data_sent')} ok={part.get('ok')}",
                     flush=True,
                 )
-                # Normal completion for whole duration.
-                if time.monotonic() >= deadline - 0.05:
+                # Normal completion for whole duration or stop requested.
+                if time.monotonic() >= deadline - 0.05 or core.thread_stop_requested() is True:
                     break
                 # Slice finished or early return — redial to fill duration.
                 total["redials"] = int(total.get("redials") or 0) + 1
-                time.sleep(min(1.0, max(0.1, deadline - time.monotonic())))
+                if core.thread_sleep(min(1.0, max(0.1, deadline - time.monotonic()))) is True:
+                    break
             except Exception as err:  # noqa: BLE001 — redial policy
                 last_err = err
                 remaining = deadline - time.monotonic()
@@ -1280,10 +1281,11 @@ def run_zte_keepalive_session(firm: ZTEFirmAuth, connect_str: str, *,
                     f"{type(err).__name__}: {err}",
                     flush=True,
                 )
-                if remaining <= 2.0:
+                if remaining <= 2.0 or core.thread_stop_requested() is True:
                     break
                 total["redials"] = int(total.get("redials") or 0) + 1
-                time.sleep(min(2.0, max(0.2, remaining / 4.0)))
+                if core.thread_sleep(min(2.0, max(0.2, remaining / 4.0))) is True:
+                    break
                 continue
         if total["hb_recv"] <= 0 and last_err is not None:
             raise last_err

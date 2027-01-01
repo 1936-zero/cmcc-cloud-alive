@@ -114,16 +114,26 @@ def _poll_running(
     """Poll cloud.status until is_running or boot_wait exhausted. Returns last status."""
     deadline = time.time() + max(0.0, float(boot_wait))
     last = None
+    import threading
+
     while True:
+        if core.thread_stop_requested() is True:
+            return last
         try:
             last = cloud.status(target, state_path)
         except Exception:
             last = last  # keep previous
         if last is not None and _is_running_status(last):
             return last
-        if time.time() >= deadline:
+        if time.time() >= deadline or core.thread_stop_requested() is True:
             return last
-        time.sleep(max(0.5, float(poll_interval)))
+        ev = core.get_thread_stop_event()
+        delay = max(0.5, float(poll_interval))
+        if isinstance(ev, threading.Event):
+            if ev.wait(delay):
+                return last
+        else:
+            time.sleep(delay)
 
 
 def _classify_zte_error(err_text: str) -> str:

@@ -374,6 +374,123 @@ class TestRouterPerformanceAndAutoResume(unittest.TestCase):
         self.assertEqual(m_start.call_args.kwargs["protocol"], "SCG")
         self.assertEqual(m_start.call_args.kwargs["user_service_id"], "svc-1")
 
+    def test_thread_backend_5_concurrent_cards_isolated_logs_and_fast_stop(self) -> None:
+        import threading
+        import time
+        from unittest import mock
+        from cmcc_cloud_alive import core, main as main_mod
+        from cmcc_cloud_alive.webui.orchestrator import Orchestrator
+
+        d = _fresh_home()
+        o = Orchestrator()
+        entered = threading.Barrier(5, timeout=5.0)
+
+        def fake_keepalive(ns):
+            usid = ns.user_service_id
+            print(f"[card-{usid}] start proto={ns.protocol} mode={ns.mode} int={ns.interval_minutes} traf={ns.traffic_seconds}", flush=True)
+            entered.wait()
+            # Simulate long idle sleep that must wake immediately on stop_job()
+            core.thread_sleep(60.0)
+            print(f"[card-{usid}] bye", flush=True)
+            return 0
+
+        env_patch = {"CMCC_ORCH_BACKEND": "thread", "CMCC_ACCOUNT_SERIAL_SEC": "0"}
+        with mock.patch.dict(os.environ, env_patch, clear=False), \
+             mock.patch.object(main_mod, "cmd_simple_keepalive", side_effect=fake_keepalive), \
+             mock.patch("cmcc_cloud_alive.logout.desktop_logout", return_value={"ok": True}):
+            jobs = []
+            for idx in range(5):
+                sp = Path(d) / f"card_{idx}.json"
+                sp.write_text(f'{{"userServiceId":"usid-{idx}","username":"1380000000{idx}"}}', encoding="utf-8")
+                j = o.start_job(
+                    f"p{idx}",
+                    sp,
+                    protocol="SCG" if idx % 2 else "ZTE",
+                    mode="live",
+                    extra_args=["--interval-minutes", "5", "--traffic-seconds", "60", "--mode", "2"],
+                    user_service_id=f"usid-{idx}",
+                )
+                self.assertEqual(j["backend"], "thread")
+                jobs.append((f"p{idx}", f"usid-{idx}", j["jobId"]))
+
+            # Wait briefly for all 5 threads to log their start line
+            deadline = time.time() + 4.0
+            while time.time() < deadline:
+                if all(
+                    any(f"[card-{usid}] start" in x.get("line", "") for x in o.recent_logs(job_id=jid))
+                    for _pid, usid, jid in jobs
+                ):
+                    break
+                time.sleep(0.05)
+
+            # Assert strict per-card stdout isolation and zero worker.log files on disk
+            for pid, usid, jid in jobs:
+                lines = [x.get("line", "") for x in o.recent_logs(job_id=jid)]
+                text = "\n".join(lines)
+                self.assertIn(f"[card-{usid}] start", text)
+                for _opid, other_usid, _ojid in jobs:
+                    if other_usid != usid:
+                        self.assertNotIn(f"[card-{other_usid}]", text)
+            self.assertEqual(list((Path(d) / "jobs").glob("*/worker.log")), [])
+
+            # Stopping all 5 cards must wake them immediately (not wait 60s)
+            t0 = time.monotonic()
+            for pid, _usid, _jid in jobs:
+                res = o.stop_job(pid)
+                self.assertEqual(res["status"], "stopped")
+            self.assertLess(time.monotonic() - t0, 3.0)
+
+    def test_kpi_hooks_thread_local_and_concurrent_merge_state(self) -> None:
+        import threading
+        from cmcc_cloud_alive import core, kpi_hooks
+
+        barrier = threading.Barrier(2, timeout=5.0)
+        seen = {}
+        errors = []
+
+        def kpi_worker(tag: str) -> None:
+            try:
+                c = kpi_hooks.start_session(session_tag=tag)
+                barrier.wait()
+                c.note_hold_heartbeat()
+                seen[tag] = kpi_hooks.get_active().session_tag
+            except Exception as e:
+                errors.append(e)
+            finally:
+                kpi_hooks.end_session(flush=False)
+
+        t1 = threading.Thread(target=kpi_worker, args=("card-A",))
+        t2 = threading.Thread(target=kpi_worker, args=("card-B",))
+        t1.start()
+        t2.start()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+        self.assertEqual(errors, [])
+        self.assertEqual(seen, {"card-A": "card-A", "card-B": "card-B"})
+
+        d = _fresh_home()
+        sp = Path(d) / "shared.json"
+        sp.write_text("{}", encoding="utf-8")
+        b5 = threading.Barrier(5, timeout=5.0)
+        m_errors = []
+
+        def merge_worker(idx: int) -> None:
+            try:
+                b5.wait()
+                for step in range(5):
+                    core.merge_state({f"k_{idx}_{step}": idx}, sp)
+            except Exception as e:
+                m_errors.append(e)
+
+        threads = [threading.Thread(target=merge_worker, args=(i,)) for i in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10.0)
+        self.assertEqual(m_errors, [])
+        final_state = core.load_state(sp)
+        self.assertEqual(len(final_state), 25)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -63,6 +63,7 @@ ENV PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     TZ=Asia/Shanghai \
     HOME=/data \
     CMCC_ALIVE_HOME=/data \
+    CMCC_ORCH_BACKEND=thread \
     CMCC_WEBUI_HOST=0.0.0.0 \
     CMCC_WEBUI_PORT=8080
 

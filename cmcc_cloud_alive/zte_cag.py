@@ -582,8 +582,10 @@ def keepalive_raw_ztec_loop(sock: socket.socket, *,
                     f"{type(prime_err).__name__}: {prime_err}",
                     flush=True,
                 )
+        from . import core
+
         sock.settimeout(max(interval, 1.0) + 2.0)
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not core.thread_stop_requested():
             now = time.monotonic()
             if (
                 next_data_at > 0
@@ -624,9 +626,14 @@ def keepalive_raw_ztec_loop(sock: socket.socket, *,
                 )
                 next_progress_at = now + 10.0
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or core.thread_stop_requested():
                 break
-            time.sleep(min(interval, remaining))
+            ev = core.get_thread_stop_event()
+            if ev is not None:
+                if ev.wait(min(interval, remaining)):
+                    break
+            else:
+                time.sleep(min(interval, remaining))
     finally:
         try:
             sock.close()

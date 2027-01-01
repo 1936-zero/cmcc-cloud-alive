@@ -403,7 +403,9 @@ def keepaliveRawSpiceLoop(conn, interval: float = 25.0, stop_after: Optional[flo
         read_timeout = min(hb_interval, 1.0)
     else:
         read_timeout = min(1.0, max(0.1, interval))
-    while stop_after is None or time.time() - started < stop_after:
+    from . import core
+
+    while (stop_after is None or time.time() - started < stop_after) and not core.thread_stop_requested():
         try:
             msg_type, payload = state.ReadMessage(conn, read_timeout)
             counters["messages"] += 1

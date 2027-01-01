@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-__all__ = ["Orchestrator", "FakeBackend", "live_allowed"]
+__all__ = ["Orchestrator", "FakeBackend", "ThreadBackend", "live_allowed"]
 
 
 def _now_iso() -> str:
@@ -576,6 +576,11 @@ class SubprocessBackend:
                     exit_code=rc,
                     status=status,
                 )
+                if rc == -9:
+                    self.orch._append_log(
+                        self.job_id,
+                        "[orch] 提示：rc=-9 表示子进程被系统强杀(SIGKILL)，常见原因为容器内存限额不足(OOM)；建议增大 --memory 或启用 CMCC_ORCH_BACKEND=thread",
+                    )
         finally:
             try:
                 log_f.close()
@@ -629,6 +634,325 @@ class SubprocessBackend:
             except OSError:
                 pass
         return offset, pending
+
+
+class _ThreadStdoutRouter:
+    """Thread-aware sys.stdout proxy routing worker print() calls to per-job logs.
+
+    Non-worker threads pass directly through to the wrapped original stdout.
+    """
+
+    def __init__(self, orig: Any) -> None:
+        self._orig = orig
+        self._lock = threading.Lock()
+        self._routes: Dict[int, Any] = {}
+        self._pending: Dict[int, str] = {}
+
+    def register(self, tid: int, orch: "Orchestrator", job_id: str) -> None:
+        with self._lock:
+            self._routes[tid] = (orch, job_id)
+            self._pending[tid] = ""
+
+    def unregister(self, tid: int) -> None:
+        rem = ""
+        route = None
+        with self._lock:
+            route = self._routes.pop(tid, None)
+            rem = self._pending.pop(tid, "")
+        if route and rem.strip():
+            orch, job_id = route
+            try:
+                orch._append_log(job_id, rem.rstrip("\r\n"))
+            except Exception:
+                pass
+
+    def write(self, s: str) -> int:
+        if not s:
+            return 0
+        tid = threading.get_ident()
+        with self._lock:
+            route = self._routes.get(tid)
+            if route is None:
+                orig = self._orig
+            else:
+                data = self._pending.get(tid, "") + str(s)
+                lines = data.splitlines(keepends=True)
+                if lines and not lines[-1].endswith(("\n", "\r")):
+                    self._pending[tid] = lines.pop()
+                else:
+                    self._pending[tid] = ""
+                orig = None
+        if route is None:
+            return orig.write(s)
+        orch, job_id = route
+        for raw in lines:
+            line = raw.rstrip("\r\n")
+            if line == "":
+                continue
+            try:
+                orch._append_log(job_id, line)
+            except Exception:
+                pass
+        return len(s)
+
+    def flush(self) -> None:
+        tid = threading.get_ident()
+        with self._lock:
+            routed = tid in self._routes
+        if not routed:
+            self._orig.flush()
+
+    def isatty(self) -> bool:
+        return bool(getattr(self._orig, "isatty", lambda: False)())
+
+    @property
+    def encoding(self) -> str:
+        return getattr(self._orig, "encoding", "utf-8")
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._orig, name)
+
+
+_STDOUT_ROUTER_LOCK = threading.Lock()
+_STDOUT_ROUTER: Optional[_ThreadStdoutRouter] = None
+
+
+def _ensure_stdout_router() -> _ThreadStdoutRouter:
+    global _STDOUT_ROUTER
+    with _STDOUT_ROUTER_LOCK:
+        if _STDOUT_ROUTER is None or sys.stdout is not _STDOUT_ROUTER:
+            orig = sys.stdout
+            if isinstance(orig, _ThreadStdoutRouter):
+                _STDOUT_ROUTER = orig
+            else:
+                _STDOUT_ROUTER = _ThreadStdoutRouter(orig)
+                sys.stdout = _STDOUT_ROUTER
+        return _STDOUT_ROUTER
+
+
+def _live_backend_mode() -> str:
+    raw = (os.environ.get("CMCC_ORCH_BACKEND") or "subprocess").strip().lower()
+    if raw in ("thread", "threads", "inproc", "in-process", "inprocess"):
+        return "thread"
+    return "subprocess"
+
+
+class ThreadBackend:
+    """Low-memory in-process LIVE backend running cmd_simple_keepalive in a thread.
+
+    Eliminates per-card Python interpreter overhead (~25 MB RSS per machine) so
+    routers with small RAM (e.g. OpenWrt) can keep 5+ machines alive inside a
+    single ~40 MB process with zero worker.log flash writes.
+    """
+
+    name = "thread"
+
+    def __init__(
+        self,
+        orch: "Orchestrator",
+        job_id: str,
+        state_path: Path,
+        protocol: str,
+        extra_args: Optional[List[str]],
+        stop_evt: threading.Event,
+        lock_path: Path,
+        user_service_id: Optional[str] = None,
+        interval_sec: Optional[int] = None,
+        traffic_sec: Optional[int] = None,
+        duration_sec: Optional[int] = None,
+    ) -> None:
+        self.orch = orch
+        self.job_id = job_id
+        self.state_path = state_path
+        self.protocol = (protocol or "ZTE").upper()
+        if self.protocol not in ("ZTE", "SCG"):
+            self.protocol = "ZTE"
+        self.extra_args = list(extra_args or [])
+        self.stop_evt = stop_evt
+        self.lock_path = lock_path
+        self.user_service_id = (user_service_id or "").strip() or None
+        self.interval_sec = interval_sec
+        self.traffic_sec = traffic_sec
+        self.duration_sec = duration_sec
+        self._thread: Optional[threading.Thread] = None
+        self._lock_fd: Optional[int] = None
+
+    def _resolve_args(self) -> Any:
+        import types
+
+        creds = _live_creds_from_state(self.state_path)
+        usid = (self.user_service_id or "") or (creds.get("user_service_id") or "")
+        if not usid:
+            raise RuntimeError("state missing userServiceId/selectedUserServiceId")
+
+        interval_minutes = max(1, int(self.interval_sec) // 60) if self.interval_sec else 5
+        traffic_seconds = int(self.traffic_sec) if self.traffic_sec and int(self.traffic_sec) > 0 else 60
+        simple_mode = "2" if (self.duration_sec is None or int(self.duration_sec) == 0) else "1"
+
+        i = 0
+        args = self.extra_args
+        while i < len(args):
+            tok = str(args[i])
+            val = args[i + 1] if i + 1 < len(args) else None
+            if tok == "--interval-minutes" and val is not None:
+                try:
+                    interval_minutes = max(1, int(val))
+                except ValueError:
+                    pass
+                i += 2
+                continue
+            if tok == "--traffic-seconds" and val is not None:
+                try:
+                    traffic_seconds = max(1, int(val))
+                except ValueError:
+                    pass
+                i += 2
+                continue
+            if tok == "--mode" and val is not None:
+                simple_mode = str(val)
+                i += 2
+                continue
+            i += 1
+
+        return types.SimpleNamespace(
+            state=str(self.state_path),
+            user_service_id=str(usid),
+            protocol=self.protocol,
+            interval_minutes=interval_minutes,
+            traffic_seconds=traffic_seconds,
+            mode=simple_mode,
+        )
+
+    def _acquire_lock(self) -> None:
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self.lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            if sys.platform.startswith("win"):
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                try:
+                    if os.fstat(fd).st_size < 1:
+                        os.write(fd, b"\0")
+                        os.lseek(fd, 0, os.SEEK_SET)
+                except OSError:
+                    pass
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except Exception as e:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise RuntimeError(f"PROFILE_LOCK: {e}") from e
+        try:
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        except OSError:
+            pass
+        self._lock_fd = fd
+
+    def _release_lock(self) -> None:
+        fd = self._lock_fd
+        self._lock_fd = None
+        if fd is None:
+            return
+        try:
+            if sys.platform.startswith("win"):
+                import msvcrt
+
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except Exception:
+            pass
+        try:
+            os.close(fd)
+        except Exception:
+            pass
+        try:
+            if self.lock_path.is_file():
+                self.lock_path.unlink()
+        except Exception:
+            pass
+
+    def start(self) -> None:
+        self._acquire_lock()
+        try:
+            ns = self._resolve_args()
+            router = _ensure_stdout_router()
+        except Exception:
+            self._release_lock()
+            raise
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(ns, router),
+            name=f"live-thread-{self.job_id}",
+            daemon=True,
+        )
+        self.orch._append_log(
+            self.job_id,
+            f"[orch] live thread started pid={os.getpid()} protocol={self.protocol} state={self.state_path.name}",
+        )
+        self._thread.start()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self.stop_evt.set()
+        t = self._thread
+        if t and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=timeout)
+        if not (t and t.is_alive()):
+            self._release_lock()
+
+    def pid(self) -> Optional[int]:
+        t = self._thread
+        if t is None or not t.is_alive():
+            return None
+        return os.getpid()
+
+    def _run(self, ns: Any, router: _ThreadStdoutRouter) -> None:
+        from cmcc_cloud_alive import core, main as main_mod
+
+        tid = threading.get_ident()
+        router.register(tid, self.orch, self.job_id)
+        core.set_thread_stop_event(self.stop_evt)
+        try:
+            rc = main_mod.cmd_simple_keepalive(ns)
+            rc_int = int(rc) if rc is not None else 0
+            if self.stop_evt.is_set():
+                self.orch._mark_stopped(self.job_id, detail="stopped by API", exit_code=0)
+            else:
+                status = "stopped" if rc_int == 0 else "error"
+                self.orch._mark_stopped(
+                    self.job_id,
+                    detail=f"worker exited rc={rc_int}",
+                    exit_code=rc_int,
+                    status=status,
+                )
+        except Exception as exc:  # noqa: BLE001
+            if self.stop_evt.is_set():
+                self.orch._mark_stopped(self.job_id, detail="stopped by API", exit_code=0)
+            else:
+                self.orch._mark_stopped(
+                    self.job_id,
+                    detail=f"worker error: {type(exc).__name__}: {exc}",
+                    exit_code=1,
+                    status="error",
+                )
+        finally:
+            core.set_thread_stop_event(None)
+            router.unregister(tid)
+            self._release_lock()
 
 
 class Orchestrator:
@@ -1116,6 +1440,7 @@ class Orchestrator:
                     # Strategy 1: refuse stack same desktop on another card
                     raise RuntimeError("USID_IN_USE")
 
+            live_backend = _live_backend_mode() if mode == "live" else "fake"
             job_id = uuid.uuid4().hex[:12]
             job = {
                 "id": job_id,
@@ -1131,13 +1456,17 @@ class Orchestrator:
                 "detail": (
                     "dry-run FakeBackend (no LIVE child)"
                     if mode == "dry-run"
-                    else "live subprocess pending"
+                    else (
+                        "live thread pending"
+                        if live_backend == "thread"
+                        else "live subprocess pending"
+                    )
                 ),
                 "extraArgs": list(extra_args or []),
                 "intervalSec": interval_sec,
                 "trafficSec": traffic_sec,
                 "durationSec": duration_sec,
-                "backend": "fake" if mode == "dry-run" else "subprocess",
+                "backend": live_backend,
                 "exitCode": None,
                 "userServiceId": usid or None,
             }
@@ -1173,6 +1502,21 @@ class Orchestrator:
                     traffic_sec=traffic_sec,
                     user_service_id=(user_service_id or _usid_from_state(state_path)),
                 )
+            elif live_backend == "thread":
+                lock_path = _data_dir() / "locks" / f"{profile_id}.lock"
+                backend = ThreadBackend(
+                    self,
+                    job_id,
+                    state_path=state_path,
+                    protocol=protocol,
+                    extra_args=extra_args,
+                    stop_evt=stop_evt,
+                    lock_path=lock_path,
+                    user_service_id=user_service_id,
+                    interval_sec=interval_sec,
+                    traffic_sec=traffic_sec,
+                    duration_sec=duration_sec,
+                )
             else:
                 jdir = _jobs_dir() / job_id
                 jdir.mkdir(parents=True, exist_ok=True)
@@ -1193,9 +1537,13 @@ class Orchestrator:
             with self._lock:
                 self._backends[job_id] = backend
                 pid = backend.pid()
-                if pid is not None:
+                if pid is not None and self._jobs[job_id].get("status") == "running":
                     self._jobs[job_id]["pid"] = pid
-                    self._jobs[job_id]["detail"] = f"live subprocess pid={pid}"
+                    self._jobs[job_id]["detail"] = (
+                        f"live thread pid={pid}"
+                        if live_backend == "thread"
+                        else f"live subprocess pid={pid}"
+                    )
                 job_out = dict(self._jobs[job_id])
         except Exception as e:
             with self._lock:

@@ -261,11 +261,54 @@ def save_state(state, args=None):
                 pass
 
 
+_STATE_LOCKS_GUARD = threading.Lock()
+_STATE_LOCKS = {}
+_THREAD_STOP_TLS = threading.local()
+
+
+def _state_lock_for(path: Path) -> threading.Lock:
+    key = str(path.resolve()) if path.exists() else str(path)
+    with _STATE_LOCKS_GUARD:
+        lk = _STATE_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _STATE_LOCKS[key] = lk
+        return lk
+
+
+def set_thread_stop_event(ev):
+    """Bind an optional threading.Event to the current worker thread for cooperative stop."""
+    _THREAD_STOP_TLS.stop_event = ev
+
+
+def get_thread_stop_event():
+    """Return the threading.Event bound to the current thread, if any."""
+    return getattr(_THREAD_STOP_TLS, "stop_event", None)
+
+
+def thread_stop_requested() -> bool:
+    """Return True if the current worker thread has been asked to stop."""
+    ev = getattr(_THREAD_STOP_TLS, "stop_event", None)
+    return bool(ev is not None and ev.is_set())
+
+
+def thread_sleep(seconds: float) -> bool:
+    """Sleep up to ``seconds``; return True immediately if thread stop is requested."""
+    sec = max(0.0, float(seconds))
+    ev = getattr(_THREAD_STOP_TLS, "stop_event", None)
+    if ev is not None:
+        return bool(ev.wait(sec))
+    time.sleep(sec)
+    return False
+
+
 def merge_state(patch, args=None):
-    state = load_state(args)
-    state.update(patch)
-    save_state(state, args)
-    return state
+    path = state_path(args)
+    with _state_lock_for(path):
+        state = load_state(path)
+        state.update(patch)
+        save_state(state, path)
+        return state
 
 
 def default_device_id():
