@@ -21,11 +21,20 @@ if [ "$1" = "web" ] || [ "$1" = "webui" ]; then
   HOST="${CMCC_WEBUI_HOST:-0.0.0.0}"
   PORT="${CMCC_WEBUI_PORT:-8080}"
   export PYTHONPATH="/app${PYTHONPATH:+:$PYTHONPATH}"
+  _ACCESS_LOG_FLAG="--no-access-log"
+  if [ "${CMCC_WEBUI_ACCESS_LOG:-0}" = "1" ]; then
+    _ACCESS_LOG_FLAG="--access-log"
+  fi
+  _NICE_LEVEL="${CMCC_PROCESS_NICE:-10}"
+  _NICE_PREFIX=""
+  if [ "$_NICE_LEVEL" != "0" ] && command -v nice >/dev/null 2>&1; then
+    _NICE_PREFIX="nice -n ${_NICE_LEVEL}"
+  fi
   # Prefer real app when J3 lands; fall back to image placeholder
   if python -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('cmcc_cloud_alive.webui.app') else 1)" 2>/dev/null; then
-    exec uvicorn cmcc_cloud_alive.webui.app:app --host "$HOST" --port "$PORT"
+    exec $_NICE_PREFIX uvicorn cmcc_cloud_alive.webui.app:app --host "$HOST" --port "$PORT" $_ACCESS_LOG_FLAG
   fi
-  exec uvicorn docker.webui_placeholder:app --host "$HOST" --port "$PORT"
+  exec $_NICE_PREFIX uvicorn docker.webui_placeholder:app --host "$HOST" --port "$PORT" $_ACCESS_LOG_FLAG
 fi
 
 if [ "$1" = "cmcc-cloud-alive" ]; then

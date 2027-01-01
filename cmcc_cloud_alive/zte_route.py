@@ -1292,46 +1292,56 @@ def run_zte_keepalive_session(firm: ZTEFirmAuth, connect_str: str, *,
 
     # --- P7: dial outer CAG (TCP + TLS) — IPv4 historical path ---
     tls_conn, _session = dial_cag_tcp_tls(opts)
-
-    # --- P8: CAG multiplexer + main link ---
-    mux = CAGMux.open(tls_conn)
-    main_link = open_cag_mux_link(mux, cp)
-
-    # --- P8: raw SPICE main handshake ---
-    raw_result = RawMainHandshake(
-        main_link, cp.key, cp.vm_id,
-        main_link.link_uuid, main_link.trace_id, main_link.redq_span_id,
-    )
-    if not raw_result.OK:
-        raise ZTEError("raw SPICE main handshake failed: %s"
-                       % (raw_result.error or "unknown"))
-
-    # --- P9: setup subchannels + background keepalive ---
-    sub_links, _authed = setup_zte_subchannels(
-        mux, cp, main_link, raw_result.SpiceSessionID,
-    )
-    # Display sub-links (link 5 & 7) receive the type=3 heartbeat at ~21 Hz.
-    display_links = [link for lid, link in sub_links.items()
-                     if _ZTE_SUBCHANNEL_INIT.get(lid) is BuildZTERawDisplayInit]
+    mux = None
     stop_event = threading.Event()
     sub_threads = []
-    for link_id, link in sub_links.items():
-        t = threading.Thread(
-            target=keep_zte_subchannel_alive,
-            args=(link, link_id),
-            kwargs={"stop_event": stop_event},
-            daemon=True,
-            name="zte-sub-keepalive-%d" % link_id,
-        )
-        t.start()
-        sub_threads.append(t)
-
-    # --- P9: main keepalive loop (blocks for *duration* seconds) ---
     try:
+        # --- P8: CAG multiplexer + main link ---
+        mux = CAGMux.open(tls_conn)
+        main_link = open_cag_mux_link(mux, cp)
+
+        # --- P8: raw SPICE main handshake ---
+        raw_result = RawMainHandshake(
+            main_link, cp.key, cp.vm_id,
+            main_link.link_uuid, main_link.trace_id, main_link.redq_span_id,
+        )
+        if not raw_result.OK:
+            raise ZTEError("raw SPICE main handshake failed: %s"
+                           % (raw_result.error or "unknown"))
+
+        # --- P9: setup subchannels + background keepalive ---
+        sub_links, _authed = setup_zte_subchannels(
+            mux, cp, main_link, raw_result.SpiceSessionID,
+        )
+        # Display sub-links (link 5 & 7) receive the type=3 heartbeat at ~21 Hz.
+        display_links = [link for lid, link in sub_links.items()
+                         if _ZTE_SUBCHANNEL_INIT.get(lid) is BuildZTERawDisplayInit]
+        for link_id, link in sub_links.items():
+            t = threading.Thread(
+                target=keep_zte_subchannel_alive,
+                args=(link, link_id),
+                kwargs={"stop_event": stop_event},
+                daemon=True,
+                name="zte-sub-keepalive-%d" % link_id,
+            )
+            t.start()
+            sub_threads.append(t)
+
+        # --- P9: main keepalive loop (blocks for *duration* seconds) ---
         counters = keepaliveRawSpiceLoop(main_link, interval=25.0, stop_after=duration,
                                          display_links=display_links)
     finally:
         stop_event.set()
+        if mux is not None:
+            try:
+                mux.close()
+            except Exception:
+                pass
+        else:
+            try:
+                tls_conn.close()
+            except Exception:
+                pass
         for t in sub_threads:
             t.join(timeout=3.0)
 

@@ -535,6 +535,8 @@ class SubprocessBackend:
         except Exception:
             pass
 
+    _MAX_LOG_FILE_BYTES = 1024 * 1024  # 1 MiB cap on router flash
+
     def _watch(self, log_f: Any) -> None:
         """Incremental tail of child stdout file → ring buffer as Python-raw lines.
 
@@ -556,7 +558,7 @@ class SubprocessBackend:
                     offset, pending = self._drain_log(offset, pending)
                 except Exception:
                     pass
-                if self.stop_evt.wait(0.5):
+                if self.stop_evt.wait(1.0):
                     break
             # Final drain after child exit / stop
             try:
@@ -583,7 +585,16 @@ class SubprocessBackend:
 
     def _drain_log(self, offset: int, pending: str, *, final: bool = False) -> tuple:
         """Read new bytes from log_path; append complete lines as raw (redacted) text."""
-        if not self.log_path.is_file():
+        try:
+            st_size = self.log_path.stat().st_size
+        except OSError:
+            return offset, pending
+        if st_size < offset:
+            offset = 0
+        if st_size == offset:
+            if final and pending.strip():
+                self.orch._append_log(self.job_id, pending.rstrip("\r\n"))
+                pending = ""
             return offset, pending
         with open(self.log_path, "r", encoding="utf-8", errors="replace") as rf:
             rf.seek(offset)
@@ -609,6 +620,14 @@ class SubprocessBackend:
         if final and pending.strip():
             self.orch._append_log(self.job_id, pending.rstrip("\r\n"))
             pending = ""
+        # Cap on-disk worker.log to avoid filling small OpenWrt router flash;
+        # child stdout is opened in O_APPEND mode so next write lands at offset 0.
+        if not final and offset > self._MAX_LOG_FILE_BYTES:
+            try:
+                os.truncate(self.log_path, 0)
+                offset = 0
+            except OSError:
+                pass
         return offset, pending
 
 
@@ -917,6 +936,7 @@ class Orchestrator:
                     )
             if lines_out:
                 self._global_log = lines_out[-self._GLOBAL_LOG_LIMIT :]
+            self._global_log_disk_lines = len(lines_out)
         except Exception:
             pass
 
@@ -929,6 +949,21 @@ class Orchestrator:
                 for item in self._global_log:
                     fh.write(json.dumps(item, ensure_ascii=False) + "\n")
             tmp.replace(path)
+            self._global_log_disk_lines = len(self._global_log)
+        except Exception:
+            pass
+
+    def _append_global_log_disk_locked(self, entry: Dict[str, str]) -> None:
+        """Append one entry to durable jsonl; compact only when file exceeds 2x limit."""
+        disk_lines = getattr(self, "_global_log_disk_lines", 0)
+        if disk_lines >= self._GLOBAL_LOG_LIMIT * 2:
+            self._persist_global_log_locked()
+            return
+        path = self._global_log_path()
+        try:
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            self._global_log_disk_lines = disk_lines + 1
         except Exception:
             pass
 
@@ -950,7 +985,7 @@ class Orchestrator:
             self._global_log.append(entry)
             if len(self._global_log) > self._GLOBAL_LOG_LIMIT:
                 self._global_log = self._global_log[-self._GLOBAL_LOG_LIMIT :]
-            self._persist_global_log_locked()
+            self._append_global_log_disk_locked(entry)
         if emit:
             self._emit("global_log", dict(entry))
         return dict(entry)

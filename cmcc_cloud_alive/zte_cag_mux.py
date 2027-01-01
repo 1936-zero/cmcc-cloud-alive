@@ -111,6 +111,8 @@ class CAGMuxLink:
     def set_read_deadline(self, seconds: Optional[float]) -> None:
         """Set a read timeout (seconds, ``None`` = block forever) (P8-009)."""
         with self._cond:
+            if self._read_timeout == seconds:
+                return
             self._read_timeout = seconds
             self._cond.notify_all()
 
@@ -118,9 +120,16 @@ class CAGMuxLink:
         self.set_read_deadline(seconds)
 
     # -- internal: called by CAGMux.readLoop under mux lock ---------------
+    _MAX_RBUF_BYTES = 2 * 1024 * 1024  # 2 MiB cap per virtual link (router RAM guard)
+
     def _append(self, payload: bytes) -> None:
         with self._cond:
+            if self._closed:
+                return
             self._rbuf.extend(payload)
+            overflow = len(self._rbuf) - self._MAX_RBUF_BYTES
+            if overflow > 0:
+                del self._rbuf[:overflow]
             self._cond.notify_all()
 
     def _mark_closed(self, err: Optional[BaseException] = None) -> None:
@@ -258,10 +267,11 @@ class CAGMux:
             self._links.clear()
         for link in links:
             link._mark_closed()
-            try:
-                self.write_frame(CAG_PROXY_CLOSE_LINK_CMD, link.link_id, b"")
-            except (OSError, RuntimeError):
-                pass
+        try:
+            if hasattr(self.conn, "shutdown"):
+                self.conn.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             self.conn.close()
         except OSError:
