@@ -63,7 +63,7 @@ services:
     tmpfs:
       - /tmp
     healthcheck:
-      test: ["CMD-SHELL", 'wget -q -O /dev/null -T 3 "http://127.0.0.1:$${CMCC_WEBUI_PORT:-28080}/api/health"']
+      test: ["CMD-SHELL", 'wget -Y off -q -O /dev/null -T 3 "http://127.0.0.1:$${CMCC_WEBUI_PORT:-28080}/api/health"']
       interval: 60s
       timeout: 5s
       retries: 3
