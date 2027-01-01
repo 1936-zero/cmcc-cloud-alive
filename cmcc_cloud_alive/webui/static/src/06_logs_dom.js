@@ -142,30 +142,27 @@
     if (card.className.indexOf("card") < 0) card.className = "card " + card.className;
     // ensure base card class retained
     if (!/\bcard\b/.test(card.className)) card.className = "card " + card.className;
-    const badge = card.querySelector(".status-badge, .card-status, [data-status-label]");
-    if (badge) badge.textContent = statusLabel(st);
-    const open = state.configPid === pid;
-    if (open) card.classList.add("is-configuring");
-    else card.classList.remove("is-configuring");
-    // busy buttons
-    const busy = !!state.busy[pid];
-    const acts = card.querySelectorAll("[data-act]");
-    for (let i = 0; i < acts.length; i++) {
-      if (busy) acts[i].setAttribute("disabled", "disabled");
-      else acts[i].removeAttribute("disabled");
+    const badge = card.querySelector(".card-head .badge");
+    if (badge) {
+      badge.className = "badge badge-" + st;
+      badge.textContent = statusLabel(st);
     }
-    // start/stop visibility if present
-    const startBtn = card.querySelector('[data-act="start"]');
-    const stopBtn = card.querySelector('[data-act="stop"]');
-    if (startBtn && stopBtn) {
-      if (st === "running") {
-        startBtn.hidden = true;
-        stopBtn.hidden = false;
-      } else {
-        startBtn.hidden = false;
-        stopBtn.hidden = true;
-      }
+    card.classList.toggle("is-configuring", state.configPid === pid);
+    // Each card has one delegated start/stop button. Keep it in sync on SSE
+    // and polling updates without destroying the user's log scroll position.
+    const action = card.querySelector('[data-act="start"], [data-act="stop"]');
+    const running = st === "running" || st === "stopping";
+    if (action) {
+      action.dataset.act = running ? "stop" : "start";
+      action.className = running ? "btn btn-stop" : "btn btn-primary";
+      action.textContent = st === "stopping" ? "停止中…" : running ? "停止保活" : "启动保活";
     }
+    card.querySelectorAll("button[data-act]").forEach(function (btn) {
+      const act = btn.dataset.act;
+      btn.disabled = !!state.busy[pid] ||
+        (st === "stopping" && (btn === action || act === "config")) ||
+        (act === "refresh-logs" && !!state.logRefreshing[pid]);
+    });
   }
 
   function pushCard(pid, line, at) {
@@ -332,7 +329,7 @@
       const p = state.profiles[i];
       counts.total += 1;
       const st = statusOf(p);
-      if (st === "running") counts.running += 1;
+      if (st === "running" || st === "stopping") counts.running += 1;
       else if (st === "error") counts.error += 1;
       else counts.idle += 1;
     }

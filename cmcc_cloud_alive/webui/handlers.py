@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import re
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -424,9 +425,14 @@ async def profiles_delete(request: Request) -> JSONResponse:
     try:
         st = ORCH.get_status(pid) if hasattr(ORCH, "get_status") else {}
         status = (st or {}).get("status") or "idle"
+        if status == "stopping":
+            return api_error("PROFILE_IN_USE", "任务正在停止，请稍后再删除", 409)
         if status == "running":
+            _set_keepalive_desired(path, False)
             try:
                 job = await asyncio.to_thread(ORCH.stop_job, pid)
+                if job.get("status") == "stopping":
+                    return api_error("PROFILE_IN_USE", "任务正在停止，请稍后再删除", 409)
                 stopped = True
                 stop_detail = (job or {}).get("status") or "stopped"
             except KeyError:
@@ -443,6 +449,9 @@ async def profiles_delete(request: Request) -> JSONResponse:
         return api_error("NOT_FOUND", f"profile {pid} not found", 404)
     except OSError as e:
         return api_error("IO_ERROR", f"delete failed: {e}", 500)
+
+    if hasattr(ORCH, "forget_profile"):
+        ORCH.forget_profile(pid)
 
     # Best-effort: remove leftover tmp if any
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -1239,6 +1248,8 @@ def _set_keepalive_desired(path: Path, desired: bool, *, protocol: str = "", tim
 def _persist_started_job_desire(
     path: Path, job: Dict[str, Any], protocol: str, mode: Any, timing: Dict[str, Any]
 ) -> Dict[str, Any]:
+    if job.get("status") in ("stopping", "stopped"):
+        return job
     desired = _is_permanent_live_mode(mode, timing)
     _set_keepalive_desired(path, desired, protocol=protocol, timing=timing)
     return job
@@ -1247,6 +1258,11 @@ def _persist_started_job_desire(
 def resume_desired_profiles() -> int:
     """Auto-resume permanent keepalive cards after container/router restart."""
     resumed = 0
+    try:
+        gap = max(0, min(60, int(os.getenv("CMCC_RESUME_GAP_SEC", "0"))))
+    except ValueError:
+        gap = 0
+    next_start = 0.0
     for p in sorted(profiles_dir().glob("*.json")):
         if _is_shared_account_file(p):
             continue
@@ -1254,8 +1270,15 @@ def resume_desired_profiles() -> int:
         st = _read_state(p)
         if not st or st.get("draft") or not st.get("keepaliveDesired"):
             continue
+        delay = next_start - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+            # A manual stop or deletion while queued must win.
+            st = _read_state(p)
+            if not st or st.get("draft") or not st.get("keepaliveDesired"):
+                continue
         cur = ORCH.get_status(pid) if hasattr(ORCH, "get_status") else {}
-        if (cur or {}).get("status") == "running":
+        if (cur or {}).get("status") in ("running", "stopping"):
             continue
         hydrated = _hydrate_profile_from_shared(st)
         usid = _card_user_service_id(hydrated)
@@ -1283,6 +1306,7 @@ def resume_desired_profiles() -> int:
                 user_service_id=str(usid),
             )
             resumed += 1
+            next_start = time.monotonic() + gap
             if hasattr(ORCH, "append_global_log"):
                 ORCH.append_global_log(
                     f"[{st.get('displayName') or pid}] 容器重启后自动恢复保活（{protocol}）"

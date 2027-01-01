@@ -192,6 +192,7 @@
       (p && (p.status || (p.job && p.job.status) || p.jobStatus)) ||
       "idle";
     const s = String(raw).toLowerCase();
+    if (s === "stopping") return "stopping";
     if (s === "running" || s === "alive" || s === "starting" || s === "pending")
       return "running";
     if (s === "error" || s === "failed" || s === "fail") return "error";
@@ -200,6 +201,7 @@
   }
 
   function statusLabel(st) {
+    if (st === "stopping") return "停止中…";
     if (st === "running") return "保活中";
     if (st === "error") return "异常";
     if (st === "stopped") return "已停止";

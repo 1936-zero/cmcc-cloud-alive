@@ -1,5 +1,5 @@
 # cmcc-cloud-alive slim multi-arch Docker image (python:3.12-alpine)
-# Shares base layer with ecloud-cmsszte-alive on small-flash routers (OpenWrt/ImmortalWrt) & fnOS.
+# Flattened runtime for small-flash routers using the vfs storage driver.
 FROM python:3.12-alpine AS builder
 
 ENV PIP_NO_CACHE_DIR=1 \
@@ -48,6 +48,7 @@ RUN chmod +x /app/docker/entrypoint.sh \
               /usr/local/bin/pip* \
               /usr/include /usr/local/include /usr/share/man /usr/share/doc /var/cache/apk/* \
     && find /usr/local/lib/python3.12 -type d -name "__pycache__" -exec rm -rf {} + \
+    && python -m compileall -q -j 1 /usr/local/lib/python3.12/site-packages/cmcc_cloud_alive \
     && mkdir -p /out/proc /out/sys /out/dev /out/tmp /out/run \
     && chmod 1777 /out/tmp \
     && for d in app bin data etc home lib lib64 opt root sbin usr var; do [ -e "/$d" ] && cp -a "/$d" /out/; done
@@ -64,6 +65,8 @@ ENV PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/data \
     CMCC_ALIVE_HOME=/data \
     CMCC_ORCH_BACKEND=thread \
+    CMCC_CARD_LOG_LINES=80 \
+    CMCC_RESUME_GAP_SEC=10 \
     CMCC_WEBUI_HOST=0.0.0.0 \
     CMCC_WEBUI_PORT=8080
 

@@ -63,14 +63,8 @@ services:
     tmpfs:
       - /tmp
     healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('CMCC_WEBUI_PORT','28080'), timeout=3).read()",
-        ]
-      interval: 30s
+      test: ["CMD-SHELL", 'wget -q -O /dev/null -T 3 "http://127.0.0.1:$${CMCC_WEBUI_PORT:-28080}/api/health"']
+      interval: 60s
       timeout: 5s
       retries: 3
       start_period: 15s

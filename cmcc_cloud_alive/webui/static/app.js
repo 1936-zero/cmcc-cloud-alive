@@ -903,6 +903,7 @@ function wireAccessGate() {
       (p && (p.status || (p.job && p.job.status) || p.jobStatus)) ||
       "idle";
     const s = String(raw).toLowerCase();
+    if (s === "stopping") return "stopping";
     if (s === "running" || s === "alive" || s === "starting" || s === "pending")
       return "running";
     if (s === "error" || s === "failed" || s === "fail") return "error";
@@ -911,6 +912,7 @@ function wireAccessGate() {
   }
 
   function statusLabel(st) {
+    if (st === "stopping") return "停止中…";
     if (st === "running") return "保活中";
     if (st === "error") return "异常";
     if (st === "stopped") return "已停止";
@@ -971,7 +973,7 @@ function wireAccessGate() {
   /* HARD_GATE#R3 JobStore: single write path for jobs maps + derived profile.job* */
   function _jobRank(st) {
     const s = String(st || "").toLowerCase();
-    if (s === "running" || s === "alive" || s === "starting") return 3;
+    if (s === "stopping" || s === "running" || s === "alive" || s === "starting") return 3;
     if (s === "pending") return 2;
     if (s === "error" || s === "failed" || s === "fail") return 1;
     return 0; // stopped/idle/unknown
@@ -1266,30 +1268,27 @@ function wireAccessGate() {
     if (card.className.indexOf("card") < 0) card.className = "card " + card.className;
     // ensure base card class retained
     if (!/\bcard\b/.test(card.className)) card.className = "card " + card.className;
-    const badge = card.querySelector(".status-badge, .card-status, [data-status-label]");
-    if (badge) badge.textContent = statusLabel(st);
-    const open = state.configPid === pid;
-    if (open) card.classList.add("is-configuring");
-    else card.classList.remove("is-configuring");
-    // busy buttons
-    const busy = !!state.busy[pid];
-    const acts = card.querySelectorAll("[data-act]");
-    for (let i = 0; i < acts.length; i++) {
-      if (busy) acts[i].setAttribute("disabled", "disabled");
-      else acts[i].removeAttribute("disabled");
+    const badge = card.querySelector(".card-head .badge");
+    if (badge) {
+      badge.className = "badge badge-" + st;
+      badge.textContent = statusLabel(st);
     }
-    // start/stop visibility if present
-    const startBtn = card.querySelector('[data-act="start"]');
-    const stopBtn = card.querySelector('[data-act="stop"]');
-    if (startBtn && stopBtn) {
-      if (st === "running") {
-        startBtn.hidden = true;
-        stopBtn.hidden = false;
-      } else {
-        startBtn.hidden = false;
-        stopBtn.hidden = true;
-      }
+    card.classList.toggle("is-configuring", state.configPid === pid);
+    // Each card has one delegated start/stop button. Keep it in sync on SSE
+    // and polling updates without destroying the user's log scroll position.
+    const action = card.querySelector('[data-act="start"], [data-act="stop"]');
+    const running = st === "running" || st === "stopping";
+    if (action) {
+      action.dataset.act = running ? "stop" : "start";
+      action.className = running ? "btn btn-stop" : "btn btn-primary";
+      action.textContent = st === "stopping" ? "停止中…" : running ? "停止保活" : "启动保活";
     }
+    card.querySelectorAll("button[data-act]").forEach(function (btn) {
+      const act = btn.dataset.act;
+      btn.disabled = !!state.busy[pid] ||
+        (st === "stopping" && (btn === action || act === "config")) ||
+        (act === "refresh-logs" && !!state.logRefreshing[pid]);
+    });
   }
 
   function pushCard(pid, line, at) {
@@ -1456,7 +1455,7 @@ function wireAccessGate() {
       const p = state.profiles[i];
       counts.total += 1;
       const st = statusOf(p);
-      if (st === "running") counts.running += 1;
+      if (st === "running" || st === "stopping") counts.running += 1;
       else if (st === "error") counts.error += 1;
       else counts.idle += 1;
     }
@@ -1823,7 +1822,7 @@ function wireAccessGate() {
     const st = statusOf(p);
     const open = state.configPid === pid;
     const d = ensureDraft(pid, p);
-    const busy = !!state.busy[pid];
+    const busy = !!state.busy[pid] || st === "stopping";
     const job = jobOf(p);
     const name = p.displayName || pid;
     const user = p.usernameMasked || "未设置账号";
@@ -1882,7 +1881,7 @@ function wireAccessGate() {
       deskStatus = "查询中…";
     }
     const errLine = String(state.cardMsg[pid] || "").trim();
-    const running = st === "running";
+    const running = st === "running" || st === "stopping";
 
     return (
       '<article class="card status-' +
@@ -1946,7 +1945,7 @@ function wireAccessGate() {
       (running
         ? '<button type="button" class="btn btn-stop" data-act="stop" ' +
           (busy ? "disabled" : "") +
-          ">停止保活</button>"
+          ">" + (st === "stopping" ? "停止中…" : "停止保活") + "</button>"
         : '<button type="button" class="btn btn-primary" data-act="start" ' +
           (busy ? "disabled" : "") +
           ">启动保活</button>") +
@@ -1983,7 +1982,7 @@ function wireAccessGate() {
   function configFormHtml(p) {
     const pid = p.id;
     const d = ensureDraft(pid, p);
-    const busy = !!state.busy[pid];
+    const busy = !!state.busy[pid] || statusOf(p) === "stopping";
     const job = jobOf(p);
     const user = p.usernameMasked || "未设置账号";
     const client = d.clientProfile || p.clientProfile || "linux";
@@ -2253,6 +2252,7 @@ function wireAccessGate() {
       ? allVisible
       : allVisible.filter(function (p) {
           const st = statusOf(p);
+          if (st === "stopping") return flt === "running";
           if (flt === "idle") return st !== "running" && st !== "error";
           return st === flt;
         });
@@ -2980,12 +2980,14 @@ function setComposerMsg(text, kind) {
     state.busy[pid] = true;
     renderCards({ skipLogFetch: true });
     try {
-      await api(
+      const result = await api(
         "/api/profiles/" + encodeURIComponent(pid) + "/jobs/current",
         { method: "DELETE", timeoutMs: 15000 }
       );
-      toast("已停止保活");
-      pushGlobal("[" + pid + "] 已停止保活");
+      const pending = result && result.job && result.job.status === "stopping";
+      const message = pending ? "正在停止，等待连接关闭" : "已停止保活";
+      toast(message);
+      pushGlobal("[" + pid + "] " + message);
       state.cardMsg[pid] = "";
       await loadProfiles();
       await loadLogs(pid);

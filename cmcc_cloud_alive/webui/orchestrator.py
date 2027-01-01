@@ -730,6 +730,13 @@ def _ensure_stdout_router() -> _ThreadStdoutRouter:
         return _STDOUT_ROUTER
 
 
+def _card_log_limit() -> int:
+    try:
+        return max(20, min(500, int(os.getenv("CMCC_CARD_LOG_LINES", "500"))))
+    except ValueError:
+        return 500
+
+
 def _live_backend_mode() -> str:
     raw = (os.environ.get("CMCC_ORCH_BACKEND") or "subprocess").strip().lower()
     if raw in ("thread", "threads", "inproc", "in-process", "inprocess"):
@@ -904,7 +911,11 @@ class ThreadBackend:
             self.job_id,
             f"[orch] live thread started pid={os.getpid()} protocol={self.protocol} state={self.state_path.name}",
         )
-        self._thread.start()
+        try:
+            self._thread.start()
+        except Exception:
+            self._release_lock()
+            raise
 
     def stop(self, timeout: float = 5.0) -> None:
         self.stop_evt.set()
@@ -921,38 +932,31 @@ class ThreadBackend:
         return os.getpid()
 
     def _run(self, ns: Any, router: _ThreadStdoutRouter) -> None:
-        from cmcc_cloud_alive import core, main as main_mod
-
         tid = threading.get_ident()
-        router.register(tid, self.orch, self.job_id)
-        core.set_thread_stop_event(self.stop_evt)
+        rc, detail = 1, "worker terminated"
         try:
-            rc = main_mod.cmd_simple_keepalive(ns)
-            rc_int = int(rc) if rc is not None else 0
-            if self.stop_evt.is_set():
-                self.orch._mark_stopped(self.job_id, detail="stopped by API", exit_code=0)
-            else:
-                status = "stopped" if rc_int == 0 else "error"
-                self.orch._mark_stopped(
-                    self.job_id,
-                    detail=f"worker exited rc={rc_int}",
-                    exit_code=rc_int,
-                    status=status,
-                )
-        except Exception as exc:  # noqa: BLE001
-            if self.stop_evt.is_set():
-                self.orch._mark_stopped(self.job_id, detail="stopped by API", exit_code=0)
-            else:
-                self.orch._mark_stopped(
-                    self.job_id,
-                    detail=f"worker error: {type(exc).__name__}: {exc}",
-                    exit_code=1,
-                    status="error",
-                )
+            from cmcc_cloud_alive import core, main as main_mod
+
+            router.register(tid, self.orch, self.job_id)
+            core.set_thread_stop_event(self.stop_evt)
+            try:
+                if not self.stop_evt.is_set():
+                    rc = int(main_mod.cmd_simple_keepalive(ns) or 0)
+                    detail = f"worker exited rc={rc}"
+            finally:
+                core.set_thread_stop_event(None)
+        except Exception as exc:
+            detail = f"worker error: {type(exc).__name__}: {exc}"
         finally:
-            core.set_thread_stop_event(None)
             router.unregister(tid)
+            # Publish the terminal state only after the profile lock is available.
             self._release_lock()
+            if self.stop_evt.is_set():
+                rc, detail = 0, "stopped by API"
+            self.orch._mark_stopped(
+                self.job_id, detail=detail, exit_code=rc,
+                status="stopped" if rc == 0 else "error",
+            )
 
 
 class Orchestrator:
@@ -970,6 +974,7 @@ class Orchestrator:
         # same-account+same-protocol first-connect serial: "acct|proto" -> {jobId, t0, protocol}
         # HARD_GATE#871d-proto-serial1: cross-protocol (SCG vs ZTE) does NOT share the gate.
         self._account_scg_gate: Dict[str, Dict[str, Any]] = {}
+        self._card_log_limit = _card_log_limit()
         self._log_buffers: Dict[str, List[Dict[str, str]]] = {}
         self._last_log_line: Dict[str, str] = {}
         # HARD_GATE#global-run-log: backend-owned page log (FE only mirrors)
@@ -1049,7 +1054,7 @@ class Orchestrator:
             st = j.get("status", "unknown")
             # If mapping still points at a finished job (legacy / race),
             # report idle so profiles.jobStatus does not sticky-stop cards.
-            if st not in ("running", "pending", "starting", "alive"):
+            if st not in ("running", "stopping", "pending", "starting", "alive"):
                 if self._by_profile.get(profile_id) == jid:
                     self._by_profile.pop(profile_id, None)
                 return {
@@ -1157,6 +1162,18 @@ class Orchestrator:
                 continue
             out[pid] = self.recent_logs(profile_id=pid, limit=limit)
         return out
+
+    def forget_profile(self, profile_id: str) -> None:
+        """A deleted card must not retain buffers or pass history to a new card."""
+        with self._lock:
+            ids = [jid for jid, job in self._jobs.items() if job.get("profileId") == profile_id]
+            if any(jid in self._backends or jid in self._stop_events for jid in ids):
+                return
+            self._by_profile.pop(profile_id, None)
+            for key in ids + [self._sticky_key(profile_id)]:
+                self._jobs.pop(key, None)
+                self._log_buffers.pop(key, None)
+                self._last_log_line.pop(key, None)
 
     def clear_logs(
         self,
@@ -1404,12 +1421,12 @@ class Orchestrator:
                         # free gate if other gone / not running / window elapsed
                         if (
                             not other
-                            or other.get("status") not in ("running", "pending")
+                            or other.get("status") not in ("running", "pending", "stopping")
                             or elapsed >= serial_sec
                         ):
                             if gate is self._account_scg_gate.get(gate_key):
                                 # only drop if still same gate entry
-                                if not other or other.get("status") not in ("running", "pending"):
+                                if not other or other.get("status") not in ("running", "pending", "stopping"):
                                     self._account_scg_gate.pop(gate_key, None)
                             break
                         # same profile re-entry handled by PROFILE_IN_USE later
@@ -1425,7 +1442,7 @@ class Orchestrator:
 
         with self._lock:
             existing = self._by_profile.get(profile_id)
-            if existing and self._jobs.get(existing, {}).get("status") == "running":
+            if existing and self._jobs.get(existing, {}).get("status") in ("running", "stopping"):
                 raise RuntimeError("PROFILE_IN_USE")
 
             usid = (user_service_id or "").strip()
@@ -1434,7 +1451,7 @@ class Orchestrator:
                 old_job = self._jobs.get(old_jid) if old_jid else None
                 if (
                     old_job
-                    and old_job.get("status") == "running"
+                    and old_job.get("status") in ("running", "stopping")
                     and old_job.get("profileId") != profile_id
                 ):
                     # Strategy 1: refuse stack same desktop on another card
@@ -1533,8 +1550,15 @@ class Orchestrator:
                     lock_path=lock_path,
                     user_service_id=user_service_id,
                 )
-            backend.start()
+            if live_backend != "thread":
+                backend.start()
             with self._lock:
+                # The thread can exit immediately. Register it before it can
+                # publish its final status or a concurrent stop can miss it.
+                if live_backend == "thread":
+                    if stop_evt.is_set():
+                        return self._mark_stopped(job_id, detail="cancelled before launch", exit_code=0)
+                    backend.start()
                 self._backends[job_id] = backend
                 pid = backend.pid()
                 if pid is not None and self._jobs[job_id].get("status") == "running":
@@ -1545,6 +1569,21 @@ class Orchestrator:
                         else f"live subprocess pid={pid}"
                     )
                 job_out = dict(self._jobs[job_id])
+                ak_note = f" account={account_key}" if account_key else ""
+                self._append_log(
+                    job_id,
+                    f"[orch] start protocol={protocol} mode={mode} state={state_path.name}{ak_note}",
+                )
+                self._emit(
+                    "job_status",
+                    {
+                        "jobId": job_id,
+                        "profileId": profile_id,
+                        "status": job_out["status"],
+                        "at": job_out["startedAt"],
+                        "detail": job_out["detail"],
+                    },
+                )
         except Exception as e:
             with self._lock:
                 j = self._jobs.get(job_id)
@@ -1581,21 +1620,6 @@ class Orchestrator:
             )
             raise
 
-        ak_note = f" account={account_key}" if account_key else ""
-        self._append_log(
-            job_id,
-            f"[orch] start protocol={protocol} mode={mode} state={state_path.name}{ak_note}",
-        )
-        self._emit(
-            "job_status",
-            {
-                "jobId": job_id,
-                "profileId": profile_id,
-                "status": "running",
-                "at": job_out["startedAt"],
-                "detail": job_out["detail"],
-            },
-        )
         return job_out
 
     def stop_job(self, profile_id: str) -> Dict[str, Any]:
@@ -1611,6 +1635,15 @@ class Orchestrator:
             usid = (job.get("userServiceId") or "").strip()
             state_path = job.get("statePath")
             is_live = job.get("backend") != "fake" and job.get("mode") != "dry-run"
+            if job.get("backend") == "thread":
+                job.update(status="stopping", detail="waiting for worker shutdown")
+                self._emit("job_status", {
+                    "jobId": jid, "profileId": profile_id, "status": "stopping", "at": _now_iso(),
+                })
+                if backend is None:
+                    # No remote session exists yet. Cancel before launch.
+                    stop_evt.set()
+                    return dict(job)
 
         # Graceful remote release BEFORE local SIGTERM (stop/clear buttons).
         # Local kill alone can leave SOHO/SCG ghost sessions → MAIN_INIT missing.
@@ -1643,6 +1676,11 @@ class Orchestrator:
             except Exception as e:
                 self._append_log(jid, f"[orch] stop error: {e}")
 
+        if job.get("backend") == "thread":
+            # A join timeout is not a successful shutdown. Only the worker
+            # releases its reservation, including the shared desktop ID.
+            with self._lock:
+                return dict(job)
         return self._mark_stopped(jid, detail="stopped by API")
 
     # ------------------------------------------------------------------
@@ -1660,8 +1698,8 @@ class Orchestrator:
             entry = {"at": at, "line": safe}
             buf.append(entry)
             # cap buffer
-            if len(buf) > 500:
-                del buf[: len(buf) - 500]
+            if len(buf) > self._card_log_limit:
+                del buf[: len(buf) - self._card_log_limit]
             profile_id = (self._jobs.get(job_id) or {}).get("profileId")
             # HARD_GATE#854: dual-write sticky profile buffer so card logs
             # reappear after clear even if job mapping races.
@@ -1673,8 +1711,8 @@ class Orchestrator:
                     self._last_log_line[sk] = safe
                     sbuf = self._log_buffers.setdefault(sk, [])
                     sbuf.append(entry)
-                    if len(sbuf) > 500:
-                        del sbuf[: len(sbuf) - 500]
+                    if len(sbuf) > self._card_log_limit:
+                        del sbuf[: len(sbuf) - self._card_log_limit]
         self._emit(
             "job_log",
             {"jobId": job_id, "profileId": profile_id, "at": at, "line": safe},
@@ -1692,7 +1730,7 @@ class Orchestrator:
             job = self._jobs.get(job_id)
             if not job:
                 return {"jobId": job_id, "status": status, "detail": detail}
-            if job.get("status") not in ("running", "pending"):
+            if job.get("status") not in ("running", "pending", "stopping"):
                 return dict(job)
             job["status"] = status
             job["stoppedAt"] = _now_iso()
@@ -1723,17 +1761,17 @@ class Orchestrator:
             out = dict(job)
             self._backends.pop(job_id, None)
             self._stop_events.pop(job_id, None)
-        self._append_log(job_id, f"[orch] {detail}")
-        self._emit(
-            "job_status",
-            {
-                "jobId": job_id,
-                "profileId": profile_id,
-                "status": status,
-                "at": out["stoppedAt"],
-                "detail": detail,
-            },
-        )
+            self._append_log(job_id, f"[orch] {detail}")
+            self._emit(
+                "job_status",
+                {
+                    "jobId": job_id,
+                    "profileId": profile_id,
+                    "status": status,
+                    "at": out["stoppedAt"],
+                    "detail": detail,
+                },
+            )
         self._prune_finished_jobs()
         return out
 
@@ -1749,7 +1787,7 @@ class Orchestrator:
             finished: List[tuple] = []
             for jid, j in list(self._jobs.items()):
                 st = (j or {}).get("status")
-                if st in ("running", "pending") or jid in self._backends:
+                if st in ("running", "pending", "stopping") or jid in self._backends:
                     active_jids.add(jid)
                 else:
                     ts = str((j or {}).get("stoppedAt") or (j or {}).get("startedAt") or "")

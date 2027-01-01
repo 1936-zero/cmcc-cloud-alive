@@ -342,12 +342,14 @@
     state.busy[pid] = true;
     renderCards({ skipLogFetch: true });
     try {
-      await api(
+      const result = await api(
         "/api/profiles/" + encodeURIComponent(pid) + "/jobs/current",
         { method: "DELETE", timeoutMs: 15000 }
       );
-      toast("已停止保活");
-      pushGlobal("[" + pid + "] 已停止保活");
+      const pending = result && result.job && result.job.status === "stopping";
+      const message = pending ? "正在停止，等待连接关闭" : "已停止保活";
+      toast(message);
+      pushGlobal("[" + pid + "] " + message);
       state.cardMsg[pid] = "";
       await loadProfiles();
       await loadLogs(pid);

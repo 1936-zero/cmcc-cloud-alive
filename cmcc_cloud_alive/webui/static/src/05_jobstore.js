@@ -1,7 +1,7 @@
   /* HARD_GATE#R3 JobStore: single write path for jobs maps + derived profile.job* */
   function _jobRank(st) {
     const s = String(st || "").toLowerCase();
-    if (s === "running" || s === "alive" || s === "starting") return 3;
+    if (s === "stopping" || s === "running" || s === "alive" || s === "starting") return 3;
     if (s === "pending") return 2;
     if (s === "error" || s === "failed" || s === "fail") return 1;
     return 0; // stopped/idle/unknown

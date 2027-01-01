@@ -3,7 +3,7 @@
     const st = statusOf(p);
     const open = state.configPid === pid;
     const d = ensureDraft(pid, p);
-    const busy = !!state.busy[pid];
+    const busy = !!state.busy[pid] || st === "stopping";
     const job = jobOf(p);
     const name = p.displayName || pid;
     const user = p.usernameMasked || "未设置账号";
@@ -62,7 +62,7 @@
       deskStatus = "查询中…";
     }
     const errLine = String(state.cardMsg[pid] || "").trim();
-    const running = st === "running";
+    const running = st === "running" || st === "stopping";
 
     return (
       '<article class="card status-' +
@@ -126,7 +126,7 @@
       (running
         ? '<button type="button" class="btn btn-stop" data-act="stop" ' +
           (busy ? "disabled" : "") +
-          ">停止保活</button>"
+          ">" + (st === "stopping" ? "停止中…" : "停止保活") + "</button>"
         : '<button type="button" class="btn btn-primary" data-act="start" ' +
           (busy ? "disabled" : "") +
           ">启动保活</button>") +
@@ -163,7 +163,7 @@
   function configFormHtml(p) {
     const pid = p.id;
     const d = ensureDraft(pid, p);
-    const busy = !!state.busy[pid];
+    const busy = !!state.busy[pid] || statusOf(p) === "stopping";
     const job = jobOf(p);
     const user = p.usernameMasked || "未设置账号";
     const client = d.clientProfile || p.clientProfile || "linux";
@@ -433,6 +433,7 @@
       ? allVisible
       : allVisible.filter(function (p) {
           const st = statusOf(p);
+          if (st === "stopping") return flt === "running";
           if (flt === "idle") return st !== "running" && st !== "error";
           return st === flt;
         });
