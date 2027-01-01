@@ -23,6 +23,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -38,6 +39,31 @@ from pathlib import Path
 for _p in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
            "http_proxy", "https_proxy", "all_proxy"):
     os.environ.pop(_p, None)
+
+_SSL_LOCK = threading.Lock()
+_DEFAULT_SSL_CTX = None
+_INSECURE_SSL_CTX = None
+
+
+def _default_ssl_context():
+    global _DEFAULT_SSL_CTX
+    if _DEFAULT_SSL_CTX is None:
+        with _SSL_LOCK:
+            if _DEFAULT_SSL_CTX is None:
+                _DEFAULT_SSL_CTX = ssl.create_default_context()
+    return _DEFAULT_SSL_CTX
+
+
+def _insecure_ssl_context():
+    global _INSECURE_SSL_CTX
+    if _INSECURE_SSL_CTX is None:
+        with _SSL_LOCK:
+            if _INSECURE_SSL_CTX is None:
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                _INSECURE_SSL_CTX = ctx
+    return _INSECURE_SSL_CTX
 os.environ["NO_PROXY"] = "*"
 os.environ["no_proxy"] = "*"
 
@@ -217,13 +243,22 @@ def load_state(args=None):
 def save_state(state, args=None):
     path = state_path(args)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+        with tmp.open("w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        try:
+            tmp.chmod(0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def merge_state(patch, args=None):
@@ -778,7 +813,7 @@ def api_request(url_path, data=None, args=None, timeout=30, state_override=None)
     for key, value in headers(state, url_path, method, body).items():
         req.add_header(key, value)
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ssl.create_default_context()) as res:
+        with urllib.request.urlopen(req, timeout=timeout, context=_default_ssl_context()) as res:
             raw = res.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as err:
         raw = err.read().decode("utf-8", errors="replace")
@@ -1055,9 +1090,7 @@ def cag_https_request(auth, path, body="", timeout=15):
     }
     for key, value in headers_map.items():
         req.add_header(key, value)
-    context = ssl.create_default_context()
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
+    context = _insecure_ssl_context()
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=context) as res:
             raw = res.read().decode("utf-8", errors="replace")

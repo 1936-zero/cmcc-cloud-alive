@@ -110,12 +110,31 @@ if _STATIC_DIR.is_dir():
     routes.append(Mount("/static", app=StaticFiles(directory=str(_STATIC_DIR)), name="static"))
 
 
+_AUTO_RESUME_STARTED = False
+
+
 @contextlib.asynccontextmanager
 async def _lifespan(_app):
     """Bind the running ASGI loop so ORCH._emit can wake SSE consumers from
     worker threads via call_soon_threadsafe (otherwise events lag ~15s)."""
+    global _AUTO_RESUME_STARTED
     if hasattr(ORCH, "bind_loop"):
         ORCH.bind_loop(asyncio.get_running_loop())
+    import sys as _sys
+    import threading as _threading
+
+    env_flag = os.environ.get("CMCC_WEBUI_AUTO_RESUME")
+    in_test = ("unittest" in _sys.modules) or ("pytest" in _sys.modules)
+    should_resume = (env_flag == "1") if in_test else (env_flag != "0")
+    if should_resume and not _AUTO_RESUME_STARTED:
+        _AUTO_RESUME_STARTED = True
+        from cmcc_cloud_alive.webui.handlers import resume_desired_profiles
+
+        _threading.Thread(
+            target=resume_desired_profiles,
+            name="cmcc-auto-resume",
+            daemon=True,
+        ).start()
     yield
 
 

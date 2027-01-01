@@ -298,6 +298,82 @@ class TestRound3WebUIRegressions(unittest.TestCase):
         self.assertIn('id="sync-status"', html)
         self.assertIn('id="btn-expand-global-log"', html)
 
+        # Dark mode contracts: .btn-stop, .btn-danger, bare .btn, .desk-seg-item
+        app_css = (static_dir / "app.css").read_text(encoding="utf-8")
+        self.assertIn('html[data-theme="dark"] .btn-stop', app_css)
+        self.assertIn('html[data-theme="dark"] .btn-danger', app_css)
+        self.assertIn('html[data-theme="dark"] .desk-seg-item', app_css)
+
+
+class TestRouterPerformanceAndAutoResume(unittest.TestCase):
+    def test_atomic_save_state_and_cached_ssl_contexts(self) -> None:
+        from cmcc_cloud_alive import core
+
+        d = _fresh_home()
+        sp = Path(d) / "state.json"
+        ns = core.argparse.Namespace(state=str(sp))
+        core.save_state({"username": "u1", "sohoToken": "tok"}, ns)
+        self.assertEqual(core.load_state(ns)["sohoToken"], "tok")
+        self.assertEqual(list(Path(d).glob(".*.tmp")), [])
+        self.assertIs(core._default_ssl_context(), core._default_ssl_context())
+        self.assertIs(core._insecure_ssl_context(), core._insecure_ssl_context())
+
+    def test_cag_mux_close_stops_reader_and_caps_buffer(self) -> None:
+        import socket
+        from cmcc_cloud_alive import zte_cag_mux
+
+        a, b = socket.socketpair()
+        try:
+            mux = zte_cag_mux.CAGMux.open(a)
+            link = zte_cag_mux.CAGMuxLink(mux, 1, b"\0" * 16, "t", "s")
+            link._append(b"x" * (link._MAX_RBUF_BYTES + 4096))
+            self.assertEqual(len(link._rbuf), link._MAX_RBUF_BYTES)
+            mux.close()
+            mux._reader.join(timeout=1.5)
+            self.assertFalse(mux._reader.is_alive())
+        finally:
+            try:
+                b.close()
+            except OSError:
+                pass
+
+    def test_orchestrator_prunes_finished_jobs_and_resumes_desired(self) -> None:
+        from unittest import mock
+        from cmcc_cloud_alive.webui import handlers
+        from cmcc_cloud_alive.webui.orchestrator import Orchestrator
+
+        d = _fresh_home()
+        o = Orchestrator()
+        o._MAX_FINISHED_JOBS_MEM = 4
+        o._MAX_JOB_DIRS_DISK = 3
+        jroot = Path(d) / "jobs"
+        jroot.mkdir(parents=True, exist_ok=True)
+        for idx in range(7):
+            (jroot / f"oldjob{idx}").mkdir(exist_ok=True)
+            sp = Path(d) / f"p{idx}.json"
+            sp.write_text('{"userServiceId":"u1"}', encoding="utf-8")
+            j = o.start_job(f"p{idx}", sp, protocol="ZTE", mode="dry-run")
+            o.stop_job(f"p{idx}")
+            self.assertEqual(o.get_status(f"p{idx}")["status"], "idle")
+        self.assertLessEqual(len(o.list_jobs()), 4)
+        self.assertLessEqual(len(list(jroot.iterdir())), 3)
+
+        # keepaliveDesired auto-resume check
+        prof_path = handlers.profiles_dir() / "card1.json"
+        prof_path.parent.mkdir(parents=True, exist_ok=True)
+        prof_path.write_text(
+            '{"displayName":"Card1","username":"13800138000","password":"pw",'
+            '"sohoToken":"tok","userServiceId":"svc-1","protocol":"SCG",'
+            '"keepaliveDesired":true,"intervalMin":5,"trafficSec":60}',
+            encoding="utf-8",
+        )
+        with mock.patch.object(handlers.ORCH, "get_status", return_value={"status": "idle"}), \
+             mock.patch.object(handlers.ORCH, "start_job", return_value={"jobId": "r1"}) as m_start:
+            resumed = handlers.resume_desired_profiles()
+        self.assertEqual(resumed, 1)
+        self.assertEqual(m_start.call_args.kwargs["protocol"], "SCG")
+        self.assertEqual(m_start.call_args.kwargs["user_service_id"], "svc-1")
+
 
 if __name__ == "__main__":
     unittest.main()

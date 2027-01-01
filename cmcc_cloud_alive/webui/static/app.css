@@ -5880,6 +5880,43 @@ html body .card .card-actions > .btn {
   }
 }
 
+/* Light-mode monochrome accents (placed before dark mode so dark rules always win) */
+.desk-seg-item.is-active {
+  border-color: rgba(24, 24, 27, 0.55) !important;
+  background: rgba(24, 24, 27, 0.06) !important;
+  box-shadow: inset 0 0 0 1px rgba(24, 24, 27, 0.14) !important;
+}
+.desk-refresh-cta,
+button.desk-refresh-cta,
+.desk-refresh-link,
+button.desk-refresh-link {
+  border: 1px dashed rgba(24, 24, 27, 0.35) !important;
+  background: rgba(24, 24, 27, 0.04) !important;
+  color: #18181b !important;
+}
+.desk-refresh-cta:hover:not(:disabled),
+button.desk-refresh-cta:hover:not(:disabled),
+.desk-refresh-link:hover:not(:disabled) {
+  background: rgba(24, 24, 27, 0.09) !important;
+  border-color: rgba(24, 24, 27, 0.6) !important;
+}
+.desk-select-btn.is-active {
+  background: #18181b !important;
+  color: #ffffff !important;
+  border-color: #18181b !important;
+}
+.brand-mark,
+.access-gate-logo {
+  box-shadow: 0 1px 3px rgba(24, 24, 27, 0.14) !important;
+}
+.top-stats .stat.is-active {
+  border-color: rgba(24, 24, 27, 0.45) !important;
+  box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.12) !important;
+}
+.access-gate {
+  background-image: radial-gradient(900px 480px at 12% -6%, rgba(24, 24, 27, 0.05), transparent 55%) !important;
+}
+
 /* 4. Complete Dark Mode — Monochrome Ink (html[data-theme="dark"]) */
 html[data-theme="dark"] {
   --bg: #0f1012;
@@ -5892,6 +5929,7 @@ html[data-theme="dark"] {
   --text: #f4f4f5;
   --text-dim: #a1a1aa;
   --text-soft: #71717a;
+  --stopped: #d4d4d8;
   --accent: #f4f4f5;
   --accent-2: #d4d4d8;
   --accent-soft: rgba(244, 244, 245, 0.11);
@@ -5908,6 +5946,10 @@ html[data-theme="dark"] .app {
   background: var(--bg-page) !important;
   color: var(--text) !important;
 }
+html[data-theme="dark"] .access-gate {
+  background-color: var(--bg-page) !important;
+  background-image: radial-gradient(900px 480px at 12% -6%, rgba(244, 244, 245, 0.04), transparent 55%) !important;
+}
 html[data-theme="dark"] .topbar {
   background: rgba(21, 23, 27, 0.92) !important;
   border-bottom-color: var(--border) !important;
@@ -5916,12 +5958,23 @@ html[data-theme="dark"] .card,
 html[data-theme="dark"] .composer,
 html[data-theme="dark"] .global-log-panel,
 html[data-theme="dark"] .modal-card,
+html[data-theme="dark"] .config-modal-card,
+html[data-theme="dark"] .log-full-dialog,
 html[data-theme="dark"] .access-gate-card,
 html[data-theme="dark"] .empty {
   background: var(--bg-elev) !important;
   border-color: var(--border) !important;
   color: var(--text) !important;
 }
+html[data-theme="dark"] .config-modal-card .modal-head,
+html[data-theme="dark"] .modal-head,
+html[data-theme="dark"] .log-full-head {
+  background: var(--bg-elev) !important;
+  border-bottom-color: var(--border) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] .card.open .card-body,
+html[data-theme="dark"] .card-body.is-open,
 html[data-theme="dark"] .composer-block,
 html[data-theme="dark"] .log-panel,
 html[data-theme="dark"] .log-panel-head,
@@ -5940,10 +5993,29 @@ html[data-theme="dark"] .log-panel-head > span {
 }
 html[data-theme="dark"] input,
 html[data-theme="dark"] select,
-html[data-theme="dark"] textarea {
+html[data-theme="dark"] textarea,
+html[data-theme="dark"] #access-gate .field-row input,
+html[data-theme="dark"] #token-modal .field-row input {
   background: #101215 !important;
   border-color: var(--border-strong) !important;
   color: var(--text) !important;
+}
+html[data-theme="dark"] .btn,
+html[data-theme="dark"] .btn-ghost,
+html[data-theme="dark"] .btn-secondary,
+html[data-theme="dark"] .btn-log-expand,
+html[data-theme="dark"] .btn-log-mini {
+  background: var(--bg-elev-2) !important;
+  border-color: var(--border-strong) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] .btn:hover:not(:disabled),
+html[data-theme="dark"] .btn-ghost:hover:not(:disabled),
+html[data-theme="dark"] .btn-secondary:hover:not(:disabled),
+html[data-theme="dark"] .btn-log-expand:hover:not(:disabled),
+html[data-theme="dark"] .btn-log-mini:hover:not(:disabled) {
+  background: var(--bg-soft) !important;
+  border-color: rgba(244, 244, 245, 0.38) !important;
 }
 html[data-theme="dark"] .btn-primary {
   background: #f4f4f5 !important;
@@ -5956,22 +6028,34 @@ html[data-theme="dark"] .btn-primary:hover:not(:disabled) {
   border-color: #ffffff !important;
   color: #09090b !important;
 }
-html[data-theme="dark"] .btn-ghost,
-html[data-theme="dark"] .btn-secondary,
-html[data-theme="dark"] .btn-log-expand,
-html[data-theme="dark"] .btn-log-mini {
-  background: var(--bg-elev-2) !important;
-  border-color: var(--border-strong) !important;
-  color: var(--text) !important;
+html[data-theme="dark"] .btn-stop {
+  background: #242830 !important;
+  border-color: #4b5262 !important;
+  color: #f4f4f5 !important;
+}
+html[data-theme="dark"] .btn-stop:hover:not(:disabled) {
+  background: #2f3440 !important;
+  border-color: #71717a !important;
+}
+html[data-theme="dark"] .btn-danger {
+  background: rgba(255, 107, 114, 0.14) !important;
+  border-color: rgba(255, 107, 114, 0.42) !important;
+  color: #ff8a90 !important;
+}
+html[data-theme="dark"] .btn-danger:hover:not(:disabled) {
+  background: rgba(255, 107, 114, 0.24) !important;
+  border-color: rgba(255, 107, 114, 0.62) !important;
 }
 html[data-theme="dark"] .stat {
   background: var(--bg-elev-2) !important;
   border-color: var(--border) !important;
   color: var(--text-dim) !important;
 }
-html[data-theme="dark"] .stat.is-active {
+html[data-theme="dark"] .stat.is-active,
+html[data-theme="dark"] .top-stats .stat.is-active {
   background: var(--accent-soft) !important;
   border-color: rgba(244, 244, 245, 0.55) !important;
+  box-shadow: 0 0 0 2px rgba(244, 244, 245, 0.14) !important;
   color: var(--text) !important;
 }
 html[data-theme="dark"] .stat.stat-run {
@@ -6095,40 +6179,4 @@ html[data-theme="dark"] .card.status-running .status-badge {
 }
 html[data-theme="dark"] .modal {
   background: rgba(5, 7, 10, 0.74) !important;
-}
-/* Ensure zero stray purple/blue shadows or tints on light mode too */
-.desk-seg-item.is-active {
-  border-color: rgba(24, 24, 27, 0.55) !important;
-  background: rgba(24, 24, 27, 0.06) !important;
-  box-shadow: inset 0 0 0 1px rgba(24, 24, 27, 0.14) !important;
-}
-.desk-refresh-cta,
-button.desk-refresh-cta,
-.desk-refresh-link,
-button.desk-refresh-link {
-  border: 1px dashed rgba(24, 24, 27, 0.35) !important;
-  background: rgba(24, 24, 27, 0.04) !important;
-  color: #18181b !important;
-}
-.desk-refresh-cta:hover:not(:disabled),
-button.desk-refresh-cta:hover:not(:disabled),
-.desk-refresh-link:hover:not(:disabled) {
-  background: rgba(24, 24, 27, 0.09) !important;
-  border-color: rgba(24, 24, 27, 0.6) !important;
-}
-.desk-select-btn.is-active {
-  background: #18181b !important;
-  color: #ffffff !important;
-  border-color: #18181b !important;
-}
-.brand-mark,
-.access-gate-logo {
-  box-shadow: 0 1px 3px rgba(24, 24, 27, 0.14) !important;
-}
-.top-stats .stat.is-active {
-  border-color: rgba(24, 24, 27, 0.45) !important;
-  box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.12) !important;
-}
-.access-gate {
-  background-image: radial-gradient(900px 480px at 12% -6%, rgba(24, 24, 27, 0.05), transparent 55%) !important;
 }

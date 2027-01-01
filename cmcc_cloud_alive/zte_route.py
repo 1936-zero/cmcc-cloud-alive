@@ -321,7 +321,7 @@ def probe_cag_edge(cag_ip: str, cag_port: int, *,
         out.error = "missing cag_ip/cag_port"
         return out
     t0 = time.monotonic()
-    ctx = ssl.create_default_context()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     # Lightweight POST mirrors sys_config query shape enough for edge
@@ -437,7 +437,7 @@ class ZTEClient:
         # CAG2 encrypt=5: RSA public key text from sysConfig.rsapub (N=/E=).
         self._cag_rsa_pub: Optional[str] = None
         # ZTE CAG uses bundled client trust store -> skip verify (Go InsecureSkipVerify).
-        self._ssl_ctx = ssl.create_default_context()
+        self._ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         self._ssl_ctx.check_hostname = False
         self._ssl_ctx.verify_mode = ssl.CERT_NONE
 

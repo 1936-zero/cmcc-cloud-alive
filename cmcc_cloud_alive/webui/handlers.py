@@ -1196,7 +1196,104 @@ async def profiles_start_job(request: Request) -> JSONResponse:
         return api_error("VALIDATION", str(e))
     except ValueError as e:
         return api_error("VALIDATION", str(e))
-    return JSONResponse({"ok": True, "job": job}, status_code=202)
+    return JSONResponse({"ok": True, "job": _persist_started_job_desire(path, job, protocol, mode, timing)}, status_code=202)
+
+
+def _is_permanent_live_mode(mode: Any, timing: Dict[str, Any]) -> bool:
+    m = str(mode or "live").strip().lower()
+    if m in ("dry-run", "dryrun", "fake", "sim", "simulate", "once", "single"):
+        return False
+    return int((timing or {}).get("durationSec") or 0) == 0
+
+
+def _set_keepalive_desired(path: Path, desired: bool, *, protocol: str = "", timing: Optional[Dict[str, Any]] = None) -> None:
+    if not path.is_file():
+        return
+    try:
+        st = _read_state(path)
+        changed = bool(st.get("keepaliveDesired")) != bool(desired)
+        st["keepaliveDesired"] = bool(desired)
+        if desired:
+            if protocol in ("ZTE", "SCG") and st.get("protocol") != protocol:
+                st["protocol"] = protocol
+                changed = True
+            if timing:
+                iv_min = max(1, int(timing.get("intervalSec") or 300) // 60)
+                tr_sec = max(5, int(timing.get("trafficSec") or 60))
+                if st.get("intervalMin") != iv_min:
+                    st["intervalMin"] = iv_min
+                    changed = True
+                if st.get("trafficSec") != tr_sec:
+                    st["trafficSec"] = tr_sec
+                    changed = True
+                if st.get("mode") != "live":
+                    st["mode"] = "live"
+                    changed = True
+        if changed:
+            st["updatedAt"] = _now_iso()
+            _write_state(path, st)
+    except Exception:
+        pass
+
+
+def _persist_started_job_desire(
+    path: Path, job: Dict[str, Any], protocol: str, mode: Any, timing: Dict[str, Any]
+) -> Dict[str, Any]:
+    desired = _is_permanent_live_mode(mode, timing)
+    _set_keepalive_desired(path, desired, protocol=protocol, timing=timing)
+    return job
+
+
+def resume_desired_profiles() -> int:
+    """Auto-resume permanent keepalive cards after container/router restart."""
+    resumed = 0
+    for p in sorted(profiles_dir().glob("*.json")):
+        if _is_shared_account_file(p):
+            continue
+        pid = p.stem
+        st = _read_state(p)
+        if not st or st.get("draft") or not st.get("keepaliveDesired"):
+            continue
+        cur = ORCH.get_status(pid) if hasattr(ORCH, "get_status") else {}
+        if (cur or {}).get("status") == "running":
+            continue
+        hydrated = _hydrate_profile_from_shared(st)
+        usid = _card_user_service_id(hydrated)
+        if not usid or not (hydrated.get("password") or hydrated.get("sohoToken") or hydrated.get("token")):
+            continue
+        protocol = resolve_user_protocol(None, hydrated)
+        try:
+            timing = parse_job_timing_fields(
+                {
+                    "mode": "live",
+                    "intervalMin": hydrated.get("intervalMin") or 5,
+                    "trafficSec": hydrated.get("trafficSec") or 60,
+                }
+            )
+            live_path = _resolve_live_state_path(p, hydrated)
+            ORCH.start_job(
+                pid,
+                live_path,
+                protocol=protocol,
+                mode="live",
+                extra_args=timing["extraArgs"],
+                interval_sec=timing["intervalSec"],
+                traffic_sec=timing["trafficSec"],
+                duration_sec=timing["durationSec"],
+                user_service_id=str(usid),
+            )
+            resumed += 1
+            if hasattr(ORCH, "append_global_log"):
+                ORCH.append_global_log(
+                    f"[{st.get('displayName') or pid}] 容器重启后自动恢复保活（{protocol}）"
+                )
+        except Exception as e:
+            if hasattr(ORCH, "append_global_log"):
+                ORCH.append_global_log(
+                    f"[{st.get('displayName') or pid}] 自动恢复保活失败：{e}",
+                    level="error",
+                )
+    return resumed
 
 
 async def profiles_stop_job(request: Request) -> JSONResponse:
@@ -1204,6 +1301,7 @@ async def profiles_stop_job(request: Request) -> JSONResponse:
     path = _profile_path(pid)
     if not path.is_file():
         return api_error("NOT_FOUND", f"profile {pid} not found", 404)
+    _set_keepalive_desired(path, False)
     try:
         # stop_job does a blocking remote logout + SIGTERM/join; keep it off the
         # ASGI loop so other cards' SSE/polling don't freeze during a slow stop.
@@ -1584,7 +1682,7 @@ async def jobs_create(request: Request) -> JSONResponse:
         return api_error("VALIDATION", str(e))
     except ValueError as e:
         return api_error("VALIDATION", str(e))
-    return JSONResponse({"ok": True, "job": job}, status_code=202)
+    return JSONResponse({"ok": True, "job": _persist_started_job_desire(path, job, protocol, mode, timing)}, status_code=202)
 
 
 async def jobs_get(request: Request) -> JSONResponse:
@@ -1610,6 +1708,7 @@ async def jobs_stop(request: Request) -> JSONResponse:
     cur = (ORCH.get_status(pid) or {}).get("jobId") if hasattr(ORCH, "get_status") else jid
     if cur != jid:
         return JSONResponse({"ok": True, "job": job})
+    _set_keepalive_desired(_profile_path(str(pid)), False)
     try:
         stopped = await asyncio.to_thread(ORCH.stop_job, pid)
     except KeyError:

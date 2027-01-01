@@ -310,14 +310,25 @@
       }
     }
 
+    let idleLogSkip = 0;
     async function pollLogsTick() {
       if (document.hidden || state.topRefreshing || logsPollBusy) return;
+      const list = state.profiles || [];
+      const ids = list.map(function (p) { return p.id; }).filter(Boolean);
+      if (!ids.length) return;
+      const anyRunning = list.some(function (p) { return statusOf(p) === "running"; });
+      const sseLive = !!(state.es && state.es.readyState === 1);
+      if (!anyRunning && sseLive && state._initialLogsPolled) {
+        idleLogSkip = (idleLogSkip + 1) % 3;
+        if (idleLogSkip !== 0) return;
+      } else {
+        idleLogSkip = 0;
+      }
       logsPollBusy = true;
       try {
         // HARD_GATE#855 / #852 / R2: 6s log poll — single batch + applyLogsToDom (fingerprint), never full-render
-        const list = state.profiles || [];
-        const ids = list.map(function (p) { return p.id; }).filter(Boolean);
-        if (ids.length) await loadLogsBatch(ids, false, { timeoutMs: 12000 });
+        await loadLogsBatch(ids, false, { timeoutMs: 12000 });
+        state._initialLogsPolled = true;
       } catch (_) {
         logCatch("catch", _);
       } finally {
@@ -332,6 +343,10 @@
       window._cmccVisibilityBound = true;
       document.addEventListener("visibilitychange", function () {
         if (!document.hidden && !state.topRefreshing) {
+          if (!state.es || state.es.readyState === 2) {
+            reconnectSSE();
+          }
+          idleLogSkip = 0;
           pollProfilesTick();
           pollLogsTick();
         }
@@ -698,6 +713,13 @@
         help.classList.add("hidden");
         help.setAttribute("aria-hidden", "true");
       });
+    help &&
+      help.addEventListener("click", function (ev) {
+        if (ev.target === help) {
+          help.classList.add("hidden");
+          help.setAttribute("aria-hidden", "true");
+        }
+      });
 
 
     $("#config-modal-close") &&
@@ -706,7 +728,13 @@
       });
     document.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape" || ev.key === "Esc") {
-        // HARD_GATE#827: Esc closes full-log modal before config/help
+        const confirmDlg = $("#modal");
+        if (confirmDlg && !confirmDlg.classList.contains("hidden")) {
+          const cancelBtn = $("#modal-cancel");
+          if (cancelBtn) cancelBtn.click();
+          return;
+        }
+        // HARD_GATE#827: Esc closes full-log modal before config/token/help
         const lm = $("#log-modal") || $("#log-full-modal");
         if (
           lm &&
@@ -720,6 +748,11 @@
         const cm = $("#config-modal");
         if (cm && !cm.classList.contains("hidden")) {
           closeConfigModal();
+          return;
+        }
+        const tm = $("#token-modal");
+        if (tm && !tm.classList.contains("hidden") && !tm.hidden) {
+          if (typeof hideTokenModal === "function") hideTokenModal();
           return;
         }
         const help = $("#help-modal");

@@ -655,6 +655,7 @@ class Orchestrator:
         self._backends: Dict[str, Any] = {}  # job_id -> backend
         self._stop_events: Dict[str, threading.Event] = {}
         self._load_global_log_from_disk()
+        self._prune_finished_jobs()
 
     # ------------------------------------------------------------------
     # SSE / loop
@@ -1385,4 +1386,60 @@ class Orchestrator:
                 "detail": detail,
             },
         )
+        self._prune_finished_jobs()
         return out
+
+    _MAX_FINISHED_JOBS_MEM = 32
+    _MAX_JOB_DIRS_DISK = 10
+
+    def _prune_finished_jobs(self) -> None:
+        """Evict old finished job entries from memory and old worker.log dirs from flash."""
+        import shutil
+
+        active_jids: set = set()
+        with self._lock:
+            finished: List[tuple] = []
+            for jid, j in list(self._jobs.items()):
+                st = (j or {}).get("status")
+                if st in ("running", "pending") or jid in self._backends:
+                    active_jids.add(jid)
+                else:
+                    ts = str((j or {}).get("stoppedAt") or (j or {}).get("startedAt") or "")
+                    finished.append((ts, jid))
+            active_jids.update(self._by_profile.values())
+            active_jids.update(self._by_usid.values())
+            if len(finished) > self._MAX_FINISHED_JOBS_MEM:
+                finished.sort()
+                for _ts, old_jid in finished[: len(finished) - self._MAX_FINISHED_JOBS_MEM]:
+                    if old_jid in active_jids:
+                        continue
+                    self._jobs.pop(old_jid, None)
+                    self._log_buffers.pop(old_jid, None)
+                    self._last_log_line.pop(old_jid, None)
+            keep_mem_jids = set(self._jobs.keys()) | active_jids
+
+        try:
+            jroot = _data_dir() / "jobs"
+            if not jroot.is_dir():
+                return
+            dirs = []
+            for entry in jroot.iterdir():
+                if not entry.is_dir():
+                    continue
+                if entry.name in active_jids:
+                    continue
+                try:
+                    mtime = entry.stat().st_mtime
+                except OSError:
+                    continue
+                dirs.append((mtime, entry))
+            if len(dirs) > self._MAX_JOB_DIRS_DISK:
+                dirs.sort(key=lambda x: x[0])
+                for _mt, old_dir in dirs[: len(dirs) - self._MAX_JOB_DIRS_DISK]:
+                    if old_dir.name in active_jids:
+                        continue
+                    shutil.rmtree(old_dir, ignore_errors=True)
+            # Also prune orphan dirs from previous container lifetimes beyond limit
+            _ = keep_mem_jids
+        except Exception:
+            pass

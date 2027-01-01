@@ -426,7 +426,7 @@ def connect_scg(scg_ip: str, scg_port: str, sc_auth_code: str, vm_id: str, timeo
             raise RuntimeError("auth response too short: %d bytes" % len(response))
         session_id = (response[6] << 16) | (response[7] << 8) | response[8]
         _frame_dump_write("meta auth_session_id=%s" % session_id)
-        ctx = ssl.create_default_context()
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         # Go uses InsecureSkipVerify=true and no ServerName for this private SCG endpoint.
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
